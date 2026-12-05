@@ -335,6 +335,7 @@ class PluginRuntimeManager @Inject constructor(
             "host.ui.openUrl" -> hostCall {
                 systemService.openUrl(pluginId, PluginHostPaths.requireString(params, "url"))
             }
+            "host.browser.open" -> hostCall { systemService.openInAppBrowser(pluginId, params) }
             "host.webview.login" -> hostCall { systemService.openLoginWebView(pluginId, params) }
             "host.file.pick" -> hostCall { systemService.pickFiles(pluginId, params) }
             "host.app.info" -> hostCall { systemService.appInfo(pluginId) }

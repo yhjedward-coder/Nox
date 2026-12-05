@@ -166,6 +166,15 @@
         });
       }
     },
+    // 在 App 内置浏览器中打开 http/https 链接并切到浏览器面板；url 省略时只打开浏览器。
+    browser: {
+      open: function (url, options) {
+        var params = {};
+        if (url != null && String(url).length) params.url = String(url);
+        if (options && options.newTab != null) params.newTab = !!options.newTab;
+        return call('browser.open', params);
+      }
+    },
     // 受控 WebView：打开第三方网页完成登录，完成后回传 cookie。
     // options 可附样式：accentColor("#RRGGBB")、cornerRadius(dp)、dimAlpha(0-0.9)、showClose(bool)。
     webview: {

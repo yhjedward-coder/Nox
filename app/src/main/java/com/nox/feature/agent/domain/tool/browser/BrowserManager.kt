@@ -29,6 +29,8 @@ import androidx.webkit.WebViewFeature
 import com.nox.R
 import com.nox.core.util.FileLogger
 import com.nox.feature.agent.domain.model.AgentImage
+import com.nox.feature.browser.domain.BrowserHistoryEntry
+import com.nox.feature.browser.domain.BrowserHistoryRepository
 import com.nox.feature.workspace.domain.FileAccessProvider
 import com.nox.feature.workspace.domain.PathHomeResolver
 import kotlinx.coroutines.CancellationException
@@ -154,7 +156,8 @@ data class BrowserConsoleEntry(
 class BrowserManager @Inject constructor(
     @param:ApplicationContext private val appContext: Context,
     private val fileAccess: FileAccessProvider,
-    private val pathHomeResolver: PathHomeResolver
+    private val pathHomeResolver: PathHomeResolver,
+    private val historyRepository: BrowserHistoryRepository
 ) {
 
     companion object {
@@ -207,7 +210,9 @@ class BrowserManager @Inject constructor(
         var pendingDialogResult: JsResult? = null,
         var dialogTimeout: Runnable? = null,
         val pendingJsCalls: ConcurrentHashMap<String, CompletableDeferred<String>> = ConcurrentHashMap(),
-        var loadDeferred: CompletableDeferred<Result<String>>? = null
+        var loadDeferred: CompletableDeferred<Result<String>>? = null,
+        /** 本次加载由历史记录发起，完成时不再写入新的一条历史。 */
+        var skipNextHistoryRecord: Boolean = false
     ) {
         fun toState(): BrowserTabState = BrowserTabState(
             id = id,
@@ -243,6 +248,13 @@ class BrowserManager @Inject constructor(
 
     private val _state = MutableStateFlow(BrowserState())
     val state: StateFlow<BrowserState> = _state.asStateFlow()
+
+    /** 浏览历史（最新在前），由 [BrowserHistoryRepository] 统一持久化。 */
+    val history: StateFlow<List<BrowserHistoryEntry>> = historyRepository.entries
+
+    fun deleteHistoryEntry(id: String) = historyRepository.delete(id)
+
+    fun clearHistory() = historyRepository.clear()
 
     init {
         val savedPresetId = prefs.getString("ua_preset", BrowserUserAgentPreset.DEFAULT.id)
@@ -379,6 +391,11 @@ class BrowserManager @Inject constructor(
                     view.evaluateJavascript("(function(){return document.title})()") { result ->
                         val title = result?.trim()?.trim('"') ?: ""
                         tab.title = title
+                        if (tab.skipNextHistoryRecord) {
+                            tab.skipNextHistoryRecord = false
+                        } else {
+                            historyRepository.record(url.orEmpty(), title)
+                        }
                         finish()
                     }
                 }
@@ -957,6 +974,38 @@ class BrowserManager @Inject constructor(
 
     fun listTabs(): List<BrowserTabState> = _state.value.tabs
 
+    /**
+     * 若已有标签页展示同一地址，切过去并返回 true；用于历史记录避免重复打开同一页面。
+     * 不新建标签页，也不重新加载。
+     */
+    suspend fun selectTabByUrl(url: String): Boolean = withContext(Dispatchers.Main) {
+        val target = url.trim()
+        if (target.isEmpty()) return@withContext false
+        val existing = tabs.firstOrNull { sameUrl(it.url, target) } ?: return@withContext false
+        activeTabId = existing.id
+        updateContainerView()
+        publishState()
+        true
+    }
+
+    /** 忽略 fragment、默认端口与空路径差异后比较两个地址。 */
+    private fun sameUrl(left: String, right: String): Boolean {
+        fun normalize(raw: String): String? {
+            val uri = runCatching { Uri.parse(raw.trim()) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase(java.util.Locale.ROOT) ?: return null
+            val host = uri.host?.lowercase(java.util.Locale.ROOT) ?: return null
+            return buildString {
+                append(scheme).append("://").append(host)
+                if (uri.port != -1) append(':').append(uri.port)
+                append(uri.path?.ifEmpty { "/" } ?: "/")
+                uri.query?.let { append('?').append(it) }
+            }
+        }
+        val a = normalize(left) ?: return left.trim() == right.trim()
+        val b = normalize(right) ?: return left.trim() == right.trim()
+        return a == b
+    }
+
     suspend fun getActiveTabId(): String = withContext(Dispatchers.Main) {
         ensureActiveTab()
         activeTabId
@@ -989,6 +1038,21 @@ class BrowserManager @Inject constructor(
                     loadInto(tab, "http://$target")
                 }
             }
+        }
+    }
+
+    /**
+     * 由历史记录发起的导航：照常加载，但本次完成时不写入新的历史记录，
+     * 避免在历史列表之间来回切换时不断增殖重复条目。
+     */
+    suspend fun navigateFromHistory(url: String): String = withContext(Dispatchers.Main) {
+        val tab = resolveTab(null)
+        tab.skipNextHistoryRecord = true
+        try {
+            navigate(url, tab.id)
+        } catch (e: Exception) {
+            tab.skipNextHistoryRecord = false
+            throw e
         }
     }
 

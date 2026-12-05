@@ -769,6 +769,29 @@ fun AppNavigation(
         }
     }
 
+    // 插件等非 UI 代码调用「打开内置浏览器」：标签页与导航由 Launcher 完成，这里只负责把面板切到前台。
+    val builtInBrowserLauncher = remember(appContext) {
+        dagger.hilt.android.EntryPointAccessors
+            .fromApplication(appContext, BrowserUserAgentEntryPoint::class.java)
+            .builtInBrowserLauncher()
+    }
+    LaunchedEffect(builtInBrowserLauncher) {
+        builtInBrowserLauncher.openEvents.collect {
+            if (expanded) {
+                // 右栏只存在于聊天页；从设置等页面调用时先回到聊天页再开右栏。
+                if (navController.currentDestination?.route != "chat") {
+                    navController.popBackStack("chat", inclusive = false)
+                }
+                if (paneKind != WorkbenchPaneKind.BROWSER) {
+                    openWorkbench(WorkbenchPaneKind.BROWSER)
+                }
+            } else if (navController.currentDestination?.route != "browser") {
+                navController.navigate("browser")
+            }
+            if (!permanentDrawer) scope.launch { drawerState.snapTo(DrawerValue.Closed) }
+        }
+    }
+
     // 侧栏内容：modal 抽屉与大屏常驻栏共用同一份，不在两处重复几十行参数。
     val drawerBody: @Composable () -> Unit = {
         ChatDrawerContent(
@@ -1550,9 +1573,11 @@ internal fun splitPathAndLine(path: String): Pair<String, Int> {
     return m.groupValues[1] to (m.groupValues[2].toIntOrNull() ?: 0)
 }
 
-/** 只暴露 BrowserManager 供 UI 读取当前 UA。 */
+/** 只暴露 BrowserManager 供 UI 读取当前 UA；同时提供内置浏览器打开入口。 */
 @dagger.hilt.EntryPoint
 @dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
 interface BrowserUserAgentEntryPoint {
     fun browserManager(): com.nox.feature.agent.domain.tool.browser.BrowserManager
+
+    fun builtInBrowserLauncher(): com.nox.feature.browser.domain.BuiltInBrowserLauncher
 }

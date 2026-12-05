@@ -2137,6 +2137,12 @@
     <string name="browser_ua_custom_dialog_title">自定义 User-Agent</string>
     <string name="browser_ua_custom_input_hint">输入完整的 User-Agent 字符串</string>
     <string name="browser_ua_applied_toast">已切换浏览器标识并刷新页面</string>
+    <string name="browser_history_title">历史记录</string>
+    <string name="browser_history_count">%1$d 条记录</string>
+    <string name="browser_history_empty">暂无历史记录</string>
+    <string name="browser_history_clear">清空</string>
+    <string name="browser_history_clear_confirm_title">清空历史记录</string>
+    <string name="browser_history_clear_confirm_message">确定清空全部浏览历史？此操作不可撤销。</string>
 
     <!-- 插件系统 -->
     <string name="plugin_runtime_failed">插件运行时执行失败</string>

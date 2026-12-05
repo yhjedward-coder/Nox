@@ -435,6 +435,7 @@ class PluginWebBridge(
             page.pluginId,
             PluginHostPaths.requireString(params, "url")
         )
+        "browser.open" -> systemService.openInAppBrowser(page.pluginId, params)
         "webview.login" -> systemService.openLoginWebView(page.pluginId, params)
         "file.pick" -> systemService.pickFiles(page.pluginId, params)
         "app.info" -> systemService.appInfo(page.pluginId)

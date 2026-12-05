@@ -11,6 +11,7 @@ import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Base64
 import com.nox.core.util.FileLogger
+import com.nox.feature.browser.domain.BuiltInBrowserLauncher
 import com.nox.feature.plugin.domain.PluginHostException
 import com.nox.feature.plugin.domain.PluginManager
 import com.nox.feature.plugin.files.PluginFilePickerSession
@@ -49,7 +50,8 @@ import kotlinx.serialization.json.put
 class PluginSystemService @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val pluginManager: PluginManager,
-    private val foreground: AppForegroundMonitor
+    private val foreground: AppForegroundMonitor,
+    private val builtInBrowserLauncher: BuiltInBrowserLauncher
 ) {
 
     /** 读取剪贴板第一条文本；剪贴板为空（或内容不是文本）时返回空串。 */
@@ -120,6 +122,20 @@ class PluginSystemService @Inject constructor(
                 throw PluginHostException("NO_ACTIVITY", "no activity to open url")
             }
         }
+        return ok()
+    }
+
+    /**
+     * 在 App 内置浏览器中打开链接并切到浏览器面板；缺省 url 时只打开浏览器。
+     *
+     * 与 [openUrl] 的区别：不离开 Nox，页面留在内置浏览器里，用户可以直接继续浏览。
+     */
+    suspend fun openInAppBrowser(pluginId: String, params: JsonObject): JsonElement {
+        ensureActive(pluginId)
+        val raw = (params["url"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val url = if (raw.isEmpty()) null else requireHttpUrl(raw)
+        val newTab = (params["newTab"] as? JsonPrimitive)?.booleanOrNull ?: true
+        builtInBrowserLauncher.open(url, newTab)
         return ok()
     }
 

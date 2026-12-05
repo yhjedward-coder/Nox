@@ -753,7 +753,8 @@ rl.on('close', () => process.exit(0));
 | `host.model.create` / `start` / `read` / `cancel` / `close` | 模型句柄：流式调用、读增量、取消。需 `contributes.modelAccess` |
 | `host.clipboard.read` / `write` | 剪贴板 |
 | `host.share.text` | 系统分享 |
-| `host.ui.openUrl` | 打开链接 |
+| `host.ui.openUrl` | 打开链接（外部浏览器或已注册 App） |
+| `host.browser.open` | 在 App 内置浏览器中打开链接并切到浏览器面板，参数 `{ url?, newTab? }`，`url` 仅接受 http/https，缺省时只打开浏览器 |
 | `host.webview.login` | 打开受控 WebView 完成第三方网页登录，回传 `{ finalUrl, cookies, capture? }`；用户取消抛 `LOGIN_CANCELED` |
 | `host.file.pick` | 拉起系统文件选择器，回传 `{ files: [{ name, size, mime, base64 }] }`；取消抛 `PICK_CANCELED` |
 | `host.tools.execute` / `pending` / `resolve` | 调用宿主工具、处理待审批 |
@@ -917,7 +918,9 @@ runtime 侧同样可用 `host.fs.read({ path: 'data://config.json' })`。**宿�
 
 **终端**：`terminal.run`、`terminal.poll`、`terminal.write`、`terminal.stop`、`terminal.close`、`terminal.list`
 
-**其他**：`app.info`、`app.isForeground`、`context`、`clipboard.read/write`、`share.text`、`ui.openUrl`、`ui.close`、`ui.overlay`、`bash`、`shizuku.exec`、`secrets.get/set/list/delete`、`toast`、`tip`
+**其他**：`app.info`、`app.isForeground`、`context`、`clipboard.read/write`、`share.text`、`ui.openUrl`、`browser.open`、`ui.close`、`ui.overlay`、`bash`、`shizuku.exec`、`secrets.get/set/list/delete`、`toast`、`tip`
+
+**内置浏览器**：`browser.open(url, { newTab? })` 在 App 内置浏览器中打开链接并切到浏览器面板；`url` 仅接受 http/https，省略时只打开浏览器。与 `ui.openUrl`（交给系统浏览器）不同，页面留在 Nox 内。
 
 ### 调用插件自己的进程
 

@@ -69,6 +69,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,6 +88,7 @@ import com.nox.feature.agent.domain.tool.browser.BrowserDialog
 import com.nox.feature.agent.domain.tool.browser.BrowserManager
 import com.nox.feature.agent.domain.tool.browser.BrowserTabState
 import com.nox.feature.agent.domain.tool.browser.BrowserUserAgentPreset
+import com.nox.feature.browser.domain.BrowserHistoryEntry
 import com.nox.feature.settings.presentation.component.SettingsDivider
 import com.nox.feature.settings.presentation.component.SettingsGroup
 import com.nox.feature.settings.presentation.component.SettingsRow
@@ -95,6 +97,7 @@ import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.Check
 import compose.icons.feathericons.ChevronLeft
 import compose.icons.feathericons.ChevronRight
+import compose.icons.feathericons.Clock
 import compose.icons.feathericons.Code
 import compose.icons.feathericons.Globe
 import compose.icons.feathericons.Menu
@@ -110,6 +113,9 @@ import compose.icons.feathericons.X
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private const val TAG = "BrowserScreen"
 
@@ -137,6 +143,7 @@ fun BrowserScreen(
     embedded: Boolean = false
 ) {
     val state by browserManager.state.collectAsStateWithLifecycle()
+    val history by browserManager.history.collectAsStateWithLifecycle()
     val activeTab = state.activeTab
     val scope = rememberCoroutineScope()
 
@@ -374,6 +381,7 @@ fun BrowserScreen(
             devToolsOpen = state.devToolsOpen,
             userAgentPreset = state.userAgentPreset,
             customUserAgent = state.customUserAgent,
+            history = history,
             onDismiss = { showMenuSheet = false },
             onToggleNightMode = { browserManager.toggleNightMode() },
             onToggleDevTools = {
@@ -381,6 +389,18 @@ fun BrowserScreen(
                     browserManager.toggleDevTools()
                 }
             },
+            onOpenHistory = { entry ->
+                showMenuSheet = false
+                scope.launchBrowserOp {
+                    // 已有同地址标签页时直接切过去，避免重复标签页；没有才在当前标签页加载，
+                    // 且不因此新增一条历史记录。
+                    if (!browserManager.selectTabByUrl(entry.url)) {
+                        browserManager.navigateFromHistory(entry.url)
+                    }
+                }
+            },
+            onDeleteHistory = { id -> browserManager.deleteHistoryEntry(id) },
+            onClearHistory = { browserManager.clearHistory() },
             onSelectUaPreset = { preset ->
                 if (preset == BrowserUserAgentPreset.CUSTOM) {
                     showMenuSheet = false
@@ -763,13 +783,18 @@ private fun BrowserMenuSheet(
     devToolsOpen: Boolean,
     userAgentPreset: BrowserUserAgentPreset,
     customUserAgent: String,
+    history: List<BrowserHistoryEntry>,
     onDismiss: () -> Unit,
     onToggleNightMode: () -> Unit,
     onToggleDevTools: () -> Unit,
-    onSelectUaPreset: (BrowserUserAgentPreset) -> Unit
+    onSelectUaPreset: (BrowserUserAgentPreset) -> Unit,
+    onOpenHistory: (BrowserHistoryEntry) -> Unit,
+    onDeleteHistory: (String) -> Unit,
+    onClearHistory: () -> Unit
 ) {
-    // 菜单层级：0 = 一级主菜单，1 = 二级 UA 场景选择菜单
+    // 菜单层级：0 = 一级主菜单，1 = 二级 UA 场景选择菜单，2 = 浏览历史
     var menuLevel by rememberSaveable { mutableStateOf(0) }
+    var showClearHistoryConfirm by rememberSaveable { mutableStateOf(false) }
 
     AdaptiveModalBottomSheet(
         onDismissRequest = {
@@ -787,13 +812,18 @@ private fun BrowserMenuSheet(
                 .padding(bottom = Spacing.xl)
         ) {
             // 顶部标题栏
+            val titleRes = when (menuLevel) {
+                1 -> R.string.browser_ua_section
+                2 -> R.string.browser_history_title
+                else -> R.string.browser_menu_title
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = Spacing.sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (menuLevel == 1) {
+                if (menuLevel != 0) {
                     IconButton(
                         onClick = { menuLevel = 0 },
                         modifier = Modifier.size(32.dp)
@@ -808,13 +838,17 @@ private fun BrowserMenuSheet(
                     Spacer(Modifier.width(Spacing.xs))
                 }
                 Text(
-                    text = stringResource(
-                        if (menuLevel == 1) R.string.browser_ua_section else R.string.browser_menu_title
-                    ),
+                    text = stringResource(titleRes),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                if (menuLevel == 2 && history.isNotEmpty()) {
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { showClearHistoryConfirm = true }) {
+                        Text(stringResource(R.string.browser_history_clear))
+                    }
+                }
             }
 
             if (menuLevel == 0) {
@@ -858,7 +892,29 @@ private fun BrowserMenuSheet(
 
                     SettingsDivider()
 
-                    // 3. 浏览器标识 (UA) - 单行按钮，点击展开二级菜单
+                    // 3. 历史记录
+                    SettingsRow(
+                        icon = FeatherIcons.Clock,
+                        title = stringResource(R.string.browser_history_title),
+                        subtitle = if (history.isEmpty()) {
+                            null
+                        } else {
+                            stringResource(R.string.browser_history_count, history.size)
+                        },
+                        trailing = {
+                            Icon(
+                                FeatherIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        onClick = { menuLevel = 2 }
+                    )
+
+                    SettingsDivider()
+
+                    // 4. 浏览器标识 (UA) - 单行按钮，点击展开二级菜单
                     SettingsRow(
                         icon = uaIcon,
                         title = stringResource(R.string.browser_ua_section),
@@ -872,7 +928,7 @@ private fun BrowserMenuSheet(
                         onClick = { menuLevel = 1 }
                     )
                 }
-            } else {
+            } else if (menuLevel == 1) {
                 // 二级菜单：选择 User-Agent 场景
                 SettingsGroup {
                     val presets = BrowserUserAgentPreset.entries
@@ -938,8 +994,103 @@ private fun BrowserMenuSheet(
                         }
                     }
                 }
+            } else {
+                // 三级菜单：浏览历史，左滑删除，点击重新打开
+                if (history.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.browser_history_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = Spacing.xl)
+                    )
+                } else {
+                    SettingsGroup {
+                        history.forEachIndexed { index, entry ->
+                            if (index > 0) SettingsDivider()
+                            SwipeToDeleteRow(
+                                onDelete = { onDeleteHistory(entry.id) },
+                                onClick = { onOpenHistory(entry) }
+                            ) {
+                                BrowserHistoryRow(entry)
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+
+    if (showClearHistoryConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryConfirm = false },
+            title = { Text(stringResource(R.string.browser_history_clear_confirm_title)) },
+            text = { Text(stringResource(R.string.browser_history_clear_confirm_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearHistoryConfirm = false
+                        onClearHistory()
+                    }
+                ) {
+                    Text(stringResource(R.string.browser_history_clear))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryConfirm = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
+    }
+}
+
+/**
+ * 历史记录列表行：标题（缺失时回退到 URL）、地址与访问时间。
+ */
+@Composable
+private fun BrowserHistoryRow(entry: BrowserHistoryEntry) {
+    val time = remember(entry.visitedAt) {
+        SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(entry.visitedAt))
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Spacing.lg, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = FeatherIcons.Globe,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(Spacing.md))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.title.ifBlank { entry.url },
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = entry.url,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(Spacing.sm))
+        Text(
+            text = time,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
