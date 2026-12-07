@@ -548,5 +548,5 @@ private fun loadAppIconBitmap(context: Context): ImageBitmap? {
 
 private const val GITHUB_REPO_URL = "https://github.com/jieapi/aicode"
 private const val PROJECT_REPO_URL = "https://github.com/yhjedward-coder/Nox"
-private const val LICENSE_URL = "https://github.com/xzyy03/Nox/blob/main/LICENSE"
+private const val LICENSE_URL = "https://github.com/yhjedward-coder/Nox/blob/main/LICENSE"
 private const val ICON_PX_DP = 48
