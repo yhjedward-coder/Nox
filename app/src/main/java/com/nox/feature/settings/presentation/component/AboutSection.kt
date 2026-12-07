@@ -188,6 +188,13 @@ internal fun AboutSection(
                 onClick = { openUrl(context, GITHUB_REPO_URL) }
             )
             SettingsDivider()
+            // GitHub 仓库：Nox 上游
+            SettingsRow(
+                icon = FeatherIcons.Github,
+                title = stringResource(R.string.about_github_nox_upstream_repo),
+                onClick = { openUrl(context, NOX_UPSTREAM_REPO_URL) }
+            )
+            SettingsDivider()
             // GitHub 仓库：本二改仓库
             SettingsRow(
                 icon = FeatherIcons.Github,
@@ -547,6 +554,7 @@ private fun loadAppIconBitmap(context: Context): ImageBitmap? {
 }
 
 private const val GITHUB_REPO_URL = "https://github.com/jieapi/aicode"
+private const val NOX_UPSTREAM_REPO_URL = "https://github.com/xzyy03/Nox"
 private const val PROJECT_REPO_URL = "https://github.com/yhjedward-coder/Nox"
 private const val LICENSE_URL = "https://github.com/yhjedward-coder/Nox/blob/main/LICENSE"
 private const val ICON_PX_DP = 48
