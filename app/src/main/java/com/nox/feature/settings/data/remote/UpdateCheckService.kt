@@ -2,16 +2,20 @@ package com.nox.feature.settings.data.remote
 
 import android.content.Context
 import android.os.Build
+import android.util.Xml
 import com.nox.R
 import com.nox.feature.settings.data.repository.UpdateChannel
 import com.nox.feature.settings.presentation.component.compareVersions
 import com.nox.feature.settings.presentation.component.parseVersionTag
 import com.google.gson.JsonParser
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.xmlpull.v1.XmlPullParser
 
 /** Release 里的一个更新包资产。 */
 data class UpdateAsset(
@@ -62,53 +66,132 @@ class UpdateCheckService @Inject constructor(
 ) {
     suspend fun checkForUpdate(currentVersion: String, channel: UpdateChannel): UpdateCheckResult =
         withContext(Dispatchers.IO) {
-            runCatching {
-                val req = okhttp3.Request.Builder()
-                    .url("$GITHUB_RELEASES_API?per_page=50")
-                    .header("Accept", "application/vnd.github+json")
-                    .build()
-                SHARED_CLIENT.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        return@use UpdateCheckResult.Error("HTTP ${resp.code}")
+            try {
+                buildResult(fetchReleases(), currentVersion, channel)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                UpdateCheckResult.Error(e.message ?: context.getString(R.string.about_network_error))
+            }
+        }
+
+    private fun buildResult(
+        releases: List<ReleaseInfo>,
+        currentVersion: String,
+        channel: UpdateChannel
+    ): UpdateCheckResult {
+        val updates = releases
+            .filter { if (channel == UpdateChannel.STABLE) !it.prerelease else true }
+            .filter { compareVersions(it.version, currentVersion) > 0 }
+            .sortedWith { a, b -> compareVersions(b.version, a.version) }
+
+        if (updates.isEmpty()) return UpdateCheckResult.UpToDate
+        val versionUpdates = updates.map { toVersionUpdate(it) }
+        return UpdateCheckResult.NewVersion(
+            UpdateInfo(
+                latestTag = versionUpdates.first().tag,
+                changelog = versionUpdates.joinToString("\n\n") { "${it.tag}\n${it.changelog}" },
+                updates = versionUpdates
+            )
+        )
+    }
+
+    /**
+     * GitHub REST API 未认证时限制 60 次/小时，共享出口 IP 很容易收到 403；
+     * 此时回退到 releases.atom（不受该限流影响，但没有资产信息）。
+     */
+    private fun fetchReleases(): List<ReleaseInfo> = fetchFromApi() ?: fetchFromAtom()
+
+    /** 返回 null 表示 403/429（限流），交由 [fetchFromAtom] 兜底；其它非 2xx 直接抛错。 */
+    private fun fetchFromApi(): List<ReleaseInfo>? {
+        val req = okhttp3.Request.Builder()
+            .url("$GITHUB_RELEASES_API?per_page=50")
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", USER_AGENT)
+            .build()
+        SHARED_CLIENT.newCall(req).execute().use { resp ->
+            if (resp.code == 403 || resp.code == 429) return null
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            val body = resp.body?.string().orEmpty()
+            val array = runCatching { JsonParser.parseString(body).asJsonArray }.getOrNull()
+                ?: throw IOException(context.getString(R.string.about_parse_version_failed))
+            return array.mapNotNull { el ->
+                runCatching { el.asJsonObject }.getOrNull()?.let { parseRelease(it) }
+            }
+        }
+    }
+
+    private fun parseRelease(obj: com.google.gson.JsonObject): ReleaseInfo? {
+        val tag = obj.get("tag_name")?.asString ?: return null
+        val version = parseVersionTag(tag) ?: return null
+        return ReleaseInfo(
+            version = version,
+            rawTag = tag,
+            notes = obj.get("body")?.asString.orEmpty(),
+            prerelease = obj.get("prerelease")?.asBoolean ?: false,
+            assets = parseAssets(obj)
+        )
+    }
+
+    /** Atom feed 兜底：只有标题与正文，没有 Release 资产，因此只能引导到网页下载。 */
+    private fun fetchFromAtom(): List<ReleaseInfo> {
+        val req = okhttp3.Request.Builder()
+            .url(RELEASES_ATOM_URL)
+            .header("User-Agent", USER_AGENT)
+            .build()
+        SHARED_CLIENT.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            val parser = Xml.newPullParser()
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+            parser.setInput(resp.body?.byteStream(), null)
+            val releases = mutableListOf<ReleaseInfo>()
+            var inEntry = false
+            var title = ""
+            var content = ""
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> when (parser.name) {
+                        "entry" -> {
+                            inEntry = true
+                            title = ""
+                            content = ""
+                        }
+                        "title" -> if (inEntry) title = parser.nextText()
+                        "content" -> if (inEntry) content = parser.nextText()
                     }
-                    val body = resp.body?.string().orEmpty()
-                    val array = runCatching { JsonParser.parseString(body).asJsonArray }
-                        .getOrNull()
-                        ?: return@use UpdateCheckResult.Error(context.getString(R.string.about_parse_version_failed))
-
-                    val releases = array.mapNotNull { el ->
-                        val obj = el.asJsonObject
-                        val tag = obj.get("tag_name")?.asString ?: return@mapNotNull null
-                        val version = parseVersionTag(tag) ?: return@mapNotNull null
-                        ReleaseInfo(
-                            version = version,
-                            rawTag = tag,
-                            notes = obj.get("body")?.asString.orEmpty(),
-                            prerelease = obj.get("prerelease")?.asBoolean ?: false,
-                            assets = parseAssets(obj)
-                        )
-                    }
-
-                    val updates = releases
-                        .filter { if (channel == UpdateChannel.STABLE) !it.prerelease else true }
-                        .filter { compareVersions(it.version, currentVersion) > 0 }
-                        .sortedWith { a, b -> compareVersions(b.version, a.version) }
-
-                    if (updates.isEmpty()) {
-                        UpdateCheckResult.UpToDate
-                    } else {
-                        val versionUpdates = updates.map { toVersionUpdate(it) }
-                        UpdateCheckResult.NewVersion(
-                            UpdateInfo(
-                                latestTag = versionUpdates.first().tag,
-                                changelog = versionUpdates.joinToString("\n\n") { "${it.tag}\n${it.changelog}" },
-                                updates = versionUpdates
+                    XmlPullParser.END_TAG -> if (parser.name == "entry" && inEntry) {
+                        inEntry = false
+                        val rawTag = title.trim()
+                        val version = parseVersionTag(rawTag)
+                        if (version != null) {
+                            releases += ReleaseInfo(
+                                version = version,
+                                rawTag = rawTag,
+                                notes = htmlToPlainText(content),
+                                prerelease = PRERELEASE_TAG.containsMatchIn(rawTag),
+                                assets = emptyList()
                             )
-                        )
+                        }
                     }
                 }
-            }.getOrElse { UpdateCheckResult.Error(it.message ?: context.getString(R.string.about_network_error)) }
+                event = parser.next()
+            }
+            return releases
         }
+    }
+
+    private fun htmlToPlainText(html: String): String = html
+        .replace(Regex("(?i)<br\\s*/?>"), "\n")
+        .replace(Regex("(?i)</p\\s*>"), "\n")
+        .replace(Regex("<[^>]+>"), "")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .trim()
 
     private fun toVersionUpdate(release: ReleaseInfo): VersionUpdate {
         val notes = release.notes.trim()
@@ -162,8 +245,12 @@ class UpdateCheckService @Inject constructor(
         } ?: emptyList()
 
     private companion object {
-        const val GITHUB_RELEASES_API = "https://api.github.com/repos/xzyy03/Nox/releases"
+        // 检查更新指向自己的仓库，不跟随上游作者仓库
+        const val GITHUB_RELEASES_API = "https://api.github.com/repos/yhjedward-coder/Nox/releases"
+        const val RELEASES_ATOM_URL = "https://github.com/yhjedward-coder/Nox/releases.atom"
+        const val USER_AGENT = "Nox-UpdateChecker/1.0"
         const val SHA256_PREFIX = "sha256:"
+        val PRERELEASE_TAG = Regex("-(?:rc|alpha|beta|dev)", RegexOption.IGNORE_CASE)
         val SHARED_CLIENT by lazy {
             okhttp3.OkHttpClient.Builder()
                 .proxyAuthenticator(com.nox.core.net.AppProxy.okHttpAuthenticator)
