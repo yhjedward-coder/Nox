@@ -84,6 +84,7 @@ internal fun AboutSection(
 ) {
     val context = LocalContext.current
     var showMirrorDialog by remember { mutableStateOf(false) }
+    var showUpstreamDialog by remember { mutableStateOf(false) }
     val termsUrl = stringResource(R.string.agreement_terms_url)
     val privacyUrl = stringResource(R.string.agreement_privacy_url)
 
@@ -181,18 +182,11 @@ internal fun AboutSection(
                 }
             )
             SettingsDivider()
-            // GitHub 仓库：原上游项目
+            // GitHub 仓库：上游（点击选择去 Nox 上游或 AiCode 上游）
             SettingsRow(
                 icon = FeatherIcons.Github,
                 title = stringResource(R.string.about_github_repo),
-                onClick = { openUrl(context, GITHUB_REPO_URL) }
-            )
-            SettingsDivider()
-            // GitHub 仓库：Nox 上游
-            SettingsRow(
-                icon = FeatherIcons.Github,
-                title = stringResource(R.string.about_github_nox_upstream_repo),
-                onClick = { openUrl(context, NOX_UPSTREAM_REPO_URL) }
+                onClick = { showUpstreamDialog = true }
             )
             SettingsDivider()
             // GitHub 仓库：本二改仓库
@@ -232,6 +226,10 @@ internal fun AboutSection(
             },
             onDismiss = { showMirrorDialog = false }
         )
+    }
+
+    if (showUpstreamDialog) {
+        UpstreamRepoDialog(onDismiss = { showUpstreamDialog = false })
     }
 }
 
@@ -357,6 +355,72 @@ private fun UpdateChannelSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+/** 上游仓库选择弹窗：二选一，选中后打开对应 GitHub 仓库。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UpstreamRepoDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.about_github_repo)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.xs)) {
+                UpstreamRepoOption(
+                    label = stringResource(R.string.about_github_upstream_nox),
+                    url = NOX_UPSTREAM_REPO_URL,
+                    onClick = {
+                        openUrl(context, NOX_UPSTREAM_REPO_URL)
+                        onDismiss()
+                    }
+                )
+                UpstreamRepoOption(
+                    label = stringResource(R.string.about_github_upstream_aicode),
+                    url = GITHUB_REPO_URL,
+                    onClick = {
+                        openUrl(context, GITHUB_REPO_URL)
+                        onDismiss()
+                    }
+                )
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) }
+        }
+    )
+}
+
+@Composable
+private fun UpstreamRepoOption(label: String, url: String, onClick: () -> Unit) {
+    Surface(onClick = onClick, color = Color.Transparent) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = Spacing.sm),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = url,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = FeatherIcons.Github,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

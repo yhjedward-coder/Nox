@@ -604,7 +604,8 @@
     <string name="about_community">交流群</string>
     <string name="about_community_copied">群号已复制</string>
     <string name="about_github_repo">GitHub 仓库（上游）</string>
-    <string name="about_github_nox_upstream_repo">GitHub 仓库（Nox 上游）</string>
+    <string name="about_github_upstream_nox">Nox 上游</string>
+    <string name="about_github_upstream_aicode">AiCode 上游</string>
     <string name="about_github_project_repo">GitHub 本项目仓库</string>
     <string name="about_license">开源许可证</string>
     <string name="about_description">Android 上的通用 AI Coding Agent · Linux 开发环境 · 支持本地与远程 SSH</string>
