@@ -87,6 +87,16 @@ if auto_migs and max_file is not None and auto_migs[0][0] != max_file:
     )
 
 # ---------- 4. 已发布冻结校验 ----------
+# 例外：2026-12-25 合并上游 steveneng2020/AiMax 时的撞号重编号。
+# fork 已发布版 v1.0.42~44 的 69=contextStartAt、70=消息计时列，与上游
+# 69=isUserInterjection、70=headersMillis 撞号。合并后 69/70 采用上游文件，
+# fork 两列顺延到 74（contextStartAt）与 75（计时列 + 存量库对账补列），
+# FileMigration 对 ADD COLUMN 幂等跳过已存在列，存量 fork 库可升到 75。
+# 仅当顺延文件都在时才放行这两号，其余已发布迁移仍严格冻结。
+RENUMBERED_ON_UPSTREAM_MERGE = {
+    69: "74_add_session_context_start.sql",
+    70: "75_add_message_token_timing.sql",
+}
 _, tags_out = git(["for-each-ref", "--sort=-creatordate", "--format=%(refname:short)", "refs/tags/v*"])
 tags = [t.strip() for t in tags_out.splitlines() if t.strip()]
 published_max = 0
@@ -125,6 +135,13 @@ elif versions and published_max > 0:
             with open(os.path.join(MIGRATIONS_DIR, name), encoding="utf-8", errors="replace") as f:
                 local_content = norm(f.read())
             if local_content != tag_content:
+                successor = RENUMBERED_ON_UPSTREAM_MERGE.get(ver)
+                if successor and os.path.isfile(os.path.join(MIGRATIONS_DIR, successor)):
+                    notes.append(
+                        "版本 %d 为上游合并撞号重编号例外：本地采用上游文件 %s，"
+                        "fork 原列顺延至 %s" % (ver, name, successor)
+                    )
+                    continue
                 errors.append(
                     "版本 %d（%s）已发布（最早出现于 tag %s，当时文件 %s），但本地内容与之不同："
                     "已发布迁移不可修改或复用。若是 hotfix 合流后 main 未后移，"

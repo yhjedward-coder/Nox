@@ -1,5 +1,7 @@
 package com.nox.feature.settings.presentation.component
 
+import com.nox.feature.settings.presentation.AccessibilityGuardViewModel
+import com.nox.feature.settings.presentation.LegacyMigrationViewModel
 import com.nox.feature.settings.presentation.RolesViewModel
 import android.content.Intent
 import android.net.Uri
@@ -48,6 +50,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,6 +68,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.nox.core.theme.AppThemePreset
 import com.nox.core.theme.Spacing
 import com.nox.core.theme.isDynamicColorSupported
@@ -103,7 +107,9 @@ import com.nox.feature.settings.presentation.SubAgentUiEntry
 import com.nox.feature.plugin.presentation.displayName
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Activity
 import compose.icons.feathericons.ArrowLeft
 import compose.icons.feathericons.BarChart2
 import compose.icons.feathericons.Book
@@ -132,6 +138,7 @@ import compose.icons.feathericons.Save
 import compose.icons.feathericons.Server
 import compose.icons.feathericons.Shield
 import compose.icons.feathericons.Sliders
+import compose.icons.feathericons.Square
 import compose.icons.feathericons.Smartphone
 import compose.icons.feathericons.Terminal
 import compose.icons.feathericons.Settings
@@ -146,7 +153,10 @@ import com.nox.feature.terminal.data.repository.TerminalSettings
 import com.nox.feature.terminal.presentation.component.TerminalSettingsSheet
 
 /** 使用手册在线文档站地址。 */
-private const val USER_GUIDE_DOCS_URL = "https://aicode.murk.top"
+private const val USER_GUIDE_DOCS_URL = "https://github.com/steveneng2020/AiMax/tree/main/docs-site/docs"
+
+/** 导出插件时用户还没选过保存目录的信号值（不是真的错误信息）。 */
+private const val PENDING_DIR_PICK = "\u0000pending-dir-pick"
 
 /** 大屏设置页左侧常驻菜单宽度。 */
 private val SettingsMenuWidth = 320.dp
@@ -188,9 +198,11 @@ internal enum class SettingsSection(@param:StringRes val titleRes: Int) {
     Log(R.string.settings_log),
     Permissions(R.string.settings_permissions),
     AppPermissions(R.string.settings_app_permissions),
+    PermissionHealth(R.string.settings_permission_health),
     BackgroundRun(R.string.settings_category_background),
     RemoteServers(R.string.settings_remote_servers),
     Storage(R.string.settings_storage),
+    LegacyMigration(R.string.legacy_migration_title),
     SessionManagement(R.string.settings_session_management),
     SessionDetail(R.string.settings_session_detail),
     TokenStats(R.string.settings_token_stats_title),
@@ -221,6 +233,8 @@ private fun SettingsSection.depth(): Int = when (this) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+
+
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
@@ -302,6 +316,8 @@ fun SettingsScreen(
     val updateCheckEnabled by viewModel.updateCheckEnabled.collectAsStateWithLifecycle()
     val updateCheckChannel by viewModel.updateCheckChannel.collectAsStateWithLifecycle()
     val updateCheckMirror by viewModel.updateCheckMirror.collectAsStateWithLifecycle()
+    val releaseNotes by viewModel.releaseNotes.collectAsStateWithLifecycle()
+    val releaseNotesLoading by viewModel.releaseNotesLoading.collectAsStateWithLifecycle()
     val containerAnnouncementText by viewModel.containerAnnouncementText.collectAsStateWithLifecycle()
     val containerAnnouncementOutdated by viewModel.containerAnnouncementOutdated.collectAsStateWithLifecycle()
     val promptsAnnouncementText by viewModel.promptsAnnouncementText.collectAsStateWithLifecycle()
@@ -334,6 +350,7 @@ fun SettingsScreen(
             "providers" -> SettingsSection.Providers
             "mcp" -> SettingsSection.Mcp
             "roles" -> SettingsSection.Roles
+            "plugins" -> SettingsSection.Plugins
             else -> null
         }
     }
@@ -342,7 +359,6 @@ fun SettingsScreen(
     }
     var logReturnSection by remember { mutableStateOf(SettingsSection.Menu) }
     var showLogLevelSheet by remember { mutableStateOf(false) }
-    var showSponsorSheet by remember { mutableStateOf(false) }
     // 各列表页的多选状态：顶栏「多选」开关在本页 Scaffold 里，所以状态必须提到这里统一持有。
     // 用普通 map（非 snapshot）新建容器，避免在组合期写快照状态；Compose 状态在 ListSelectionState 内部。
     val listSelections = remember { mutableMapOf<SettingsSection, ListSelectionState>() }
@@ -451,6 +467,8 @@ fun SettingsScreen(
         androidx.hilt.navigation.compose.hiltViewModel()
     val plugins by pluginsViewModel.plugins.collectAsStateWithLifecycle()
     val pluginsLoaded by pluginsViewModel.loaded.collectAsStateWithLifecycle()
+    // 被屏蔽的插件 id：只影响列表展示，不影响插件本身的加载状态。
+    val pluginBlockedIds by pluginsViewModel.blockedPluginIds.collectAsStateWithLifecycle()
     val pluginsRefreshing by pluginsViewModel.refreshing.collectAsStateWithLifecycle()
     val pluginDependencyStates by pluginsViewModel.dependencyStates.collectAsStateWithLifecycle()
     val shizukuGrantedPluginIds by pluginsViewModel.shizukuGrantedPluginIds.collectAsStateWithLifecycle()
@@ -477,6 +495,180 @@ fun SettingsScreen(
     var showPluginUninstallConfirm by remember { mutableStateOf(false) }
     val pluginIndexSourceText by pluginsViewModel.indexSourceText.collectAsStateWithLifecycle()
     val pluginDownloadMirror by pluginsViewModel.downloadMirror.collectAsStateWithLifecycle()
+    // 抽屉「插件」区的可见性：用 EntryPoint 取单例，免得上层调用链逐层传参。
+    val pluginDrawerAppContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val pluginDrawerVisibility = remember(pluginDrawerAppContext) {
+        dagger.hilt.android.EntryPointAccessors
+            .fromApplication(pluginDrawerAppContext, PluginDrawerVisibilityEntryPoint::class.java)
+            .pluginDrawerVisibilityRepository()
+    }
+    // 导出/分享插件包需要 exporter 与 PluginManager（拿 installDirFor）
+    val pluginDrawerExportDeps = remember(pluginDrawerAppContext) {
+        dagger.hilt.android.EntryPointAccessors
+            .fromApplication(
+                pluginDrawerAppContext,
+                com.nox.PluginDrawerEntryPoint::class.java
+            )
+    }
+
+    // 导出待落盘的文件（用户还没选目录时暂存），以及目录选择器。
+    var pendingExportStaging by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf<java.io.File?>(null)
+    }
+    val exportDirPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        val staging = pendingExportStaging
+        pendingExportStaging = null
+        if (uri == null || staging == null) {
+            staging?.delete()
+            return@rememberLauncherForActivityResult
+        }
+        // 持久化授权：重启后不用重选
+        runCatching {
+            pluginDrawerAppContext.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }
+        pluginDrawerExportDeps.pluginPackageExporter().rememberDir(uri)
+        scope.launch {
+            val msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    pluginDrawerExportDeps.pluginPackageExporter().writeToChosenDir(staging, uri)
+                }
+            }.fold(
+                onSuccess = { pluginDrawerAppContext.getString(R.string.plugins_export_done, it) },
+                onFailure = {
+                    pluginDrawerExportDeps.pluginPackageExporter().clearChosenDir()
+                    pluginDrawerAppContext.getString(
+                        R.string.plugins_export_failed_reason,
+                        it.message ?: "unknown"
+                    )
+                }
+            )
+            android.widget.Toast.makeText(pluginDrawerAppContext, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    val hiddenPluginEntryKeys by pluginDrawerVisibility.hiddenKeysFlow
+        .collectAsState(initial = emptySet())
+    val pluginDrawerLanguageTag = com.nox.feature.plugin.presentation.currentLanguageTag()
+
+    /**
+     * 导出/分享已安装插件的安装包。
+     *
+     * 只打 `installed/<id>`，不含 `data/<id>` 里的用户数据。
+     * 返回非 null 表示需要 Toast 给用户的提示（成功路径或错误原因）。
+     */
+    suspend fun exportInstalledPlugin(
+        plugin: com.nox.feature.plugin.domain.InstalledPlugin,
+        share: Boolean
+    ): String? {
+        val deps = pluginDrawerExportDeps
+        val result = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val version = plugin.manifest?.version?.toString() ?: plugin.record.version
+                deps.pluginPackageExporter().export(
+                    plugin.id,
+                    version,
+                    deps.pluginManager().installDirFor(plugin.id)
+                )
+            }
+        }
+        val staging = result.getOrNull()
+            ?: return pluginDrawerAppContext.getString(
+                R.string.plugins_export_failed_reason,
+                result.exceptionOrNull()?.message ?: "unknown"
+            )
+
+        if (share) {
+            // 不再走系统分享（ACTION_SEND）。
+            //
+            // 实测：同一个 zip 用系统「文件管理」分享给微信，微信同样报
+            // 「获取资源失败」；而微信自己的「聊天 → + → 文件」可以正常发送。
+            // 微信的 ShareImgUI 是给图片/视频/链接用的界面，application/*
+            // 只是顺带注册，实际不处理 zip。QQ 同理。这是微信侧的行为，
+            // 改我方 Intent 的参数无法绕过。
+            //
+            // 所以这里只负责把包放到公共下载目录，由用户自己从微信的文件
+            // 选择器里挑——那条路是通的。
+            val saved = runCatching { deps.pluginPackageExporter().publishToDefault(staging) }
+                .getOrNull()
+                ?: return pluginDrawerAppContext.getString(R.string.plugins_export_failed)
+            return pluginDrawerAppContext.getString(
+                R.string.plugins_exported_for_wechat,
+                saved.absolutePath
+            )
+        }
+
+        // 导出到本地：用户选过目录就直接写，没选过就交给调用方弹目录选择器。
+        val chosen = deps.pluginPackageExporter().chosenDirUri()
+        // 记忆里的目录可能已失去授权（用户在系统设置里撤销、换 SD 卡、重装应用，
+        // 或历史版本曾用错误形式授权过）。直接写会抛 Permission Denial，
+        // 与其让用户看到报错，不如当作「没选过」重新弹一次选择器。
+        if (chosen == null || !deps.pluginPackageExporter().hasPersistedPermission(chosen)) {
+            chosen?.let { deps.pluginPackageExporter().clearChosenDir() }
+            pendingExportStaging = staging
+            return PENDING_DIR_PICK
+        }
+        val written = withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { deps.pluginPackageExporter().writeToChosenDir(staging, chosen) }
+        }
+        return written.fold(
+            onSuccess = { pluginDrawerAppContext.getString(R.string.plugins_export_done, it) },
+            onFailure = {
+                // 选的目录失效（卸载 SD 卡/撤销授权）：清掉记住的目录，提示重选
+                staging.delete()
+                deps.pluginPackageExporter().clearChosenDir()
+                pluginDrawerAppContext.getString(
+                    R.string.plugins_export_failed_reason,
+                    it.message ?: "unknown"
+                )
+            }
+        )
+    }
+    val pluginDrawerEntries = remember(plugins, pluginDrawerLanguageTag) {
+        plugins.filter { it.isActive }
+            .sortedBy { it.displayName(pluginDrawerLanguageTag) }
+            .flatMap { plugin ->
+                plugin.content.uiEntries.filter {
+                    it.slot == com.nox.feature.plugin.domain.PluginUiSlots.DRAWER_FOOTER
+                }
+            }
+    }
+
+    /**
+     * 导出已安装插件的安装包。只打 `installed/<id>`，不含 `data/<id>` 的用户数据。
+     * 返回非 null 表示需要提示用户（错误信息）。
+     */
+    val exportInstalledPlugin: suspend (String, Boolean) -> String? = { pluginId, share ->
+        val zip = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val plugin = plugins.firstOrNull { it.id == pluginId } ?: return@runCatching null
+                val version = plugin.manifest?.version?.toString() ?: plugin.record.version
+                pluginDrawerExportDeps.pluginPackageExporter().export(
+                    pluginId,
+                    version,
+                    pluginDrawerExportDeps.pluginManager().installDirFor(pluginId)
+                )
+            }.getOrNull()
+        }
+        if (zip == null) {
+            pluginDrawerAppContext.getString(R.string.plugins_export_failed)
+        } else if (!share) {
+            null
+        } else {
+            val saved = runCatching {
+                pluginDrawerExportDeps.pluginPackageExporter().publishToDefault(zip)
+            }.getOrNull()
+            if (saved == null) pluginDrawerAppContext.getString(R.string.plugins_export_failed)
+            else pluginDrawerAppContext.getString(
+                R.string.plugins_exported_for_wechat,
+                saved.absolutePath
+            )
+        }
+    }
     val pluginZipLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
@@ -1375,10 +1567,55 @@ fun SettingsScreen(
                         pluginsViewModel.setEnabled(plugin.id, enabled)
                     },
                     onShowStorePreview = pluginsViewModel::showPreview,
+                    onExportPackage = { plugin, share ->
+                        scope.launch {
+                            val msg = exportInstalledPlugin(plugin, share)
+                            if (msg == PENDING_DIR_PICK) {
+                                // 还没选过导出目录：拉起 SAF 目录选择器，选完记住
+                                exportDirPicker.launch(null)
+                            } else if (msg != null) {
+                                // LENGTH_LONG：导出成功时要展示完整保存路径，
+                                // SHORT（2 秒）根本读不完，用户只会看到一闪而过。
+                                android.widget.Toast.makeText(
+                                    pluginDrawerAppContext,
+                                    msg,
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    },
                     onOpenStoreDetail = {
                         selectedStoreItem = it
                         section = SettingsSection.PluginStoreDetail
-                    }
+                    },
+                    blockedIds = pluginBlockedIds,
+                    onSetBlocked = { plugin, blocked ->
+                        pluginsViewModel.setPluginBlocked(plugin.id, blocked)
+                        android.widget.Toast.makeText(
+                            pluginDrawerAppContext,
+                            pluginDrawerAppContext.getString(
+                                if (blocked) R.string.plugin_blocked_toast
+                                else R.string.plugin_unblocked_toast,
+                                plugin.displayName(pluginDrawerLanguageTag)
+                            ),
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    onSetBlockedPluginId = { pluginId, blocked ->
+                        pluginsViewModel.setPluginBlocked(pluginId, blocked)
+                        // 商店里的条目可能没装，查不到 InstalledPlugin 时退回用 id 当名字
+                        val name = plugins.firstOrNull { it.id == pluginId }
+                            ?.displayName(pluginDrawerLanguageTag) ?: pluginId
+                        android.widget.Toast.makeText(
+                            pluginDrawerAppContext,
+                            pluginDrawerAppContext.getString(
+                                if (blocked) R.string.plugin_blocked_toast
+                                else R.string.plugin_unblocked_toast,
+                                name
+                            ),
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    },
                 )
                 SettingsSection.PluginDetail -> selectedPlugin?.let { plugin ->
                     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -1527,6 +1764,11 @@ fun SettingsScreen(
                     onAllowAll = { viewModel.allowAllTools() },
                     onDisallowAll = { viewModel.disallowAllTools() }
                 )
+                SettingsSection.PermissionHealth -> {
+                    PermissionHealthScreen(
+                        onBack = onNavigateBack,
+                    )
+                }
                 SettingsSection.AppPermissions -> {
                     val shizukuViewModel: ShizukuViewModel =
                         androidx.hilt.navigation.compose.hiltViewModel()
@@ -1543,6 +1785,26 @@ fun SettingsScreen(
                         onOpenShizuku = { shizukuViewModel.openShizukuApp() },
                         onRefreshShizuku = { shizukuViewModel.refresh() },
                         onOpenPetOverlay = { showPetOverlaySheet = true }
+                    )
+
+                    // 无障碍保活：排在权限页末尾，因为它依赖「无障碍服务是否开着」这个前提，
+                    // 上面那一组讲的是怎么开，这里讲开了之后怎么不掉。
+                    val a11yGuardViewModel: AccessibilityGuardViewModel =
+                        androidx.hilt.navigation.compose.hiltViewModel()
+                    val a11yStatus by a11yGuardViewModel.status.collectAsStateWithLifecycle()
+                    val a11yKeepEnabled by a11yGuardViewModel.keepEnabled.collectAsStateWithLifecycle()
+
+                    // 从系统设置页返回时刷一次：用户可能刚手动开启了服务。
+                    LifecycleResumeEffect(Unit) {
+                        a11yGuardViewModel.refresh()
+                        onPauseOrDispose { }
+                    }
+
+                    AccessibilityGuardSection(
+                        status = a11yStatus,
+                        enabled = a11yKeepEnabled,
+                        onEnabledChange = { a11yGuardViewModel.setKeepEnabled(it) },
+                        onOpenSystemSettings = { a11yGuardViewModel.openSystemSettings() },
                     )
                 }
                 SettingsSection.BackgroundRun -> BackgroundRunSection(
@@ -1594,15 +1856,47 @@ fun SettingsScreen(
                 SettingsSection.SubAgentEditor -> {} // 已在上方 early return 处理
                 SettingsSection.RemoteServers -> {} // 已在上方 early return 处理
                 SettingsSection.Backup -> {} // 已在上方 early return 处理
-                SettingsSection.About -> AboutSection(
+                SettingsSection.LegacyMigration -> {
+                    val migrationViewModel: LegacyMigrationViewModel =
+                        androidx.hilt.navigation.compose.hiltViewModel()
+                    val migrationState by migrationViewModel.state.collectAsStateWithLifecycle()
+                    var showMigrationConfirm by remember { mutableStateOf(false) }
+
+                    // 进页时只做只读检查，不自动迁移。
+                    LaunchedEffect(Unit) { migrationViewModel.inspect() }
+
+                    LegacyMigrationSection(
+                        state = migrationState,
+                        onInspect = migrationViewModel::inspect,
+                        onMigrate = { showMigrationConfirm = true },
+                        onDismissResult = migrationViewModel::dismissLastResult,
+                        onToggleRootfs = migrationViewModel::setIncludeRootfs
+                    )
+                    if (showMigrationConfirm) {
+                        LegacyMigrationConfirmDialog(
+                            onConfirm = {
+                                showMigrationConfirm = false
+                                migrationViewModel.migrate()
+                            },
+                            onDismiss = { showMigrationConfirm = false }
+                        )
+                    }
+                }
+                SettingsSection.About -> {
+                    // 进入关于页即拉一次更新日志；失败保持空列表，不打断页面。
+                    LaunchedEffect(Unit) { viewModel.loadReleaseNotes() }
+                    AboutSection(
                     updateCheckEnabled = updateCheckEnabled,
                     updateCheckChannel = updateCheckChannel,
                     updateCheckMirror = updateCheckMirror,
                     onToggleUpdateCheck = { viewModel.setUpdateCheckEnabled(it) },
                     onSelectChannel = { viewModel.setUpdateCheckChannel(it) },
                     onSelectMirror = { viewModel.setUpdateCheckMirror(it) },
-                    onCheckUpdate = { viewModel.checkUpdate(manual = true) }
-                )
+                    onCheckUpdate = { viewModel.checkUpdate(manual = true) },
+                    releaseNotes = releaseNotes,
+                    releaseNotesLoading = releaseNotesLoading
+                    )
+                }
             }
         }
     }
@@ -1939,6 +2233,20 @@ fun SettingsScreen(
             onAddIndexSource = pluginsViewModel::addIndexSource,
             onRemoveIndexSource = pluginsViewModel::removeIndexSource,
             onSetDevMode = pluginsViewModel::setDevMode,
+            drawerEntries = pluginDrawerEntries,
+            hiddenEntryKeys = hiddenPluginEntryKeys,
+            onToggleEntryVisible = { entry, visible ->
+                scope.launch { pluginDrawerVisibility.setVisible(entry.key, visible) }
+            },
+            onToggleMoreRow = { visible ->
+                scope.launch {
+                    pluginDrawerVisibility.setVisible(
+                        com.nox.feature.plugin.presentation.MORE_PLUGINS_ROW_KEY,
+                        visible
+                    )
+                }
+            },
+            pluginLanguageTag = pluginDrawerLanguageTag,
             onDismiss = {
                 pluginsViewModel.savePluginSettings()
                 showPluginSettingsSheet = false
@@ -2181,7 +2489,6 @@ internal fun SettingsMenu(
     val appIconContext = LocalContext.current
     var appIcon by remember { mutableStateOf(AppIconManager.current(appIconContext)) }
     var showAppIconSheet by remember { mutableStateOf(false) }
-    var showSponsorSheet by remember { mutableStateOf(false) }
     val appIconScope = rememberCoroutineScope()
     Column(
         modifier = Modifier
@@ -2314,12 +2621,6 @@ internal fun SettingsMenu(
             )
             SettingsDivider()
             SettingsRow(
-                icon = FeatherIcons.Package,
-                title = stringResource(SettingsSection.Plugins.titleRes),
-                onClick = { onOpen(SettingsSection.Plugins) }
-            )
-            SettingsDivider()
-            SettingsRow(
                 icon = FeatherIcons.Book,
                 title = stringResource(SettingsSection.Skills.titleRes),
                 onClick = { onOpen(SettingsSection.Skills) }
@@ -2338,7 +2639,13 @@ internal fun SettingsMenu(
             )
             SettingsDivider()
             SettingsRow(
-                icon = FeatherIcons.Sliders,
+                icon = FeatherIcons.Package,
+                title = stringResource(SettingsSection.Plugins.titleRes),
+                onClick = { onOpen(SettingsSection.Plugins) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.Square,
                 title = stringResource(SettingsSection.Prompts.titleRes),
                 onClick = { onOpen(SettingsSection.Prompts) }
             )
@@ -2381,11 +2688,24 @@ internal fun SettingsMenu(
         // ── 权限与后台 ──
         SettingsGroupHeader(text = stringResource(R.string.settings_category_permissions))
         SettingsGroup {
+            // 权限健康排最前：它是一屏总览，用户先看这里就知道还差什么，
+            // 再决定进哪个具体页面。放后面会变成「先点开一堆才知道缺什么」。
+            SettingsRow(
+                icon = FeatherIcons.Activity,
+                title = stringResource(SettingsSection.PermissionHealth.titleRes),
+                onClick = { onOpen(SettingsSection.PermissionHealth) }
+            )
+            SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.Shield,
                 title = stringResource(SettingsSection.AppPermissions.titleRes),
                 onClick = { onOpen(SettingsSection.AppPermissions) }
             )
+            SettingsDivider()
+            // 无障碍服务与自动保持放在主菜单，不埋在权限子页里：
+            // 它们是「手机控制能不能用」的直接开关，用户排查时第一眼就该看到。
+            // 主设置页直接给「无障碍服务」状态与「强制保持」开关，不埋进子页。
+            PermissionHealthAccessibilityRows()
             SettingsDivider()
             SettingsRow(
                 icon = FeatherIcons.RefreshCw,
@@ -2413,6 +2733,12 @@ internal fun SettingsMenu(
                 icon = FeatherIcons.PieChart,
                 title = stringResource(SettingsSection.Storage.titleRes),
                 onClick = { onOpen(SettingsSection.Storage) }
+            )
+            SettingsDivider()
+            SettingsRow(
+                icon = FeatherIcons.RefreshCw,
+                title = stringResource(SettingsSection.LegacyMigration.titleRes),
+                onClick = { onOpen(SettingsSection.LegacyMigration) }
             )
             SettingsDivider()
             SettingsRow(
@@ -2465,12 +2791,6 @@ internal fun SettingsMenu(
             )
             SettingsDivider()
             SettingsRow(
-                icon = FeatherIcons.Heart,
-                title = stringResource(R.string.settings_sponsor),
-                onClick = { showSponsorSheet = true }
-            )
-            SettingsDivider()
-            SettingsRow(
                 icon = FeatherIcons.Info,
                 title = stringResource(SettingsSection.About.titleRes),
                 onClick = { onOpen(SettingsSection.About) }
@@ -2498,10 +2818,6 @@ internal fun SettingsMenu(
                 }
             }
         )
-    }
-
-    if (showSponsorSheet) {
-        SponsorSheet(onDismiss = { showSponsorSheet = false })
     }
 }
 
@@ -2588,4 +2904,15 @@ private fun SkillImportError.messageRes(): Int = when (this) {
     SkillImportError.INVALID_ARCHIVE -> R.string.skills_import_error_invalid_archive
     SkillImportError.UNSUPPORTED_FILE -> R.string.skills_import_error_unsupported_file
     SkillImportError.IO_FAILED -> R.string.skills_import_error_io
+}
+
+/** 插件设置面板需要读抽屉可见性，用 EntryPoint 取单例，避免沿调用链传参。 */
+@dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
+@dagger.hilt.EntryPoint
+interface PluginDrawerVisibilityEntryPoint {
+    fun pluginDrawerVisibilityRepository(): com.nox.feature.settings.data.repository.PluginDrawerVisibilityRepository
+
+    fun pluginPackageExporter(): com.nox.feature.plugin.data.PluginPackageExporter
+
+    fun pluginManager(): com.nox.feature.plugin.domain.PluginManager
 }

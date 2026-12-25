@@ -22,6 +22,7 @@ import com.nox.feature.agent.domain.checkpoint.CheckpointManager
 import com.nox.feature.agent.data.local.dao.CheckpointDao
 import com.nox.feature.agent.data.local.dao.ChatSessionDao
 import com.nox.feature.agent.data.local.dao.LlmCallRecordDao
+import com.nox.feature.agent.data.local.dao.SessionCallPoint
 import com.nox.feature.agent.data.local.dao.TodoItemDao
 import com.nox.feature.agent.domain.model.TodoItem
 import com.nox.feature.agent.data.local.entity.AgentMessageEntity
@@ -84,6 +85,7 @@ import com.nox.feature.agent.domain.tool.mode.PlanApprovalManager
 import com.nox.feature.agent.domain.tool.mode.PlanApprovalRequest
 import com.nox.feature.agent.domain.tool.question.AskUserQuestionManager
 import com.nox.feature.agent.domain.tool.question.UserQuestionAnswer
+import com.nox.feature.agent.domain.session.AgentRunStateStore
 import com.nox.feature.agent.domain.session.SessionUseCase
 import com.nox.feature.agent.domain.session.MessagePersistenceUseCase
 import kotlinx.coroutines.flow.Flow
@@ -103,6 +105,7 @@ import com.nox.feature.agent.presentation.notification.AgentLiveNotificationMana
 import com.nox.feature.agent.presentation.notification.AgentApprovalNotificationManager
 import com.nox.feature.agent.presentation.notification.AgentApprovalNotificationManager.ApprovalKind
 import com.nox.feature.agent.presentation.component.RewindOption
+import com.nox.feature.agent.presentation.component.SessionStatsUi
 import com.nox.feature.agent.presentation.component.toolRunningLabelRes
 import com.nox.feature.agent.presentation.component.formatTokenCount
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -147,6 +150,7 @@ class AIAgentViewModel @Inject constructor(
     private val agentMessageDao: AgentMessageDao,
     private val chatSessionDao: ChatSessionDao,
     private val llmCallRecordDao: LlmCallRecordDao,
+    private val toolExecutionRecordDao: com.nox.feature.agent.data.local.dao.ToolExecutionRecordDao,
     private val modelCostCalculator: ModelCostCalculator,
     private val aiProviderRepository: AIProviderRepository,
     private val defaultModelSettingsRepository: DefaultModelSettingsRepository,
@@ -155,6 +159,7 @@ class AIAgentViewModel @Inject constructor(
     private val askUserQuestionManager: AskUserQuestionManager,
     private val containerEngine: LinuxContainerEngine,
     private val sessionUseCase: SessionUseCase,
+    private val agentRunStateStore: AgentRunStateStore,
     private val messagePersistenceUseCase: MessagePersistenceUseCase,
     private val planApprovalManager: PlanApprovalManager,
     private val terminalSessionManager: TerminalSessionManager,
@@ -1080,6 +1085,134 @@ class AIAgentViewModel @Inject constructor(
     private val _contextUsages = MutableStateFlow<Map<String, AgentEvent.ContextUsage>>(emptyMap())
     val contextUsages: StateFlow<Map<String, AgentEvent.ContextUsage>> = _contextUsages.asStateFlow()
 
+    /**
+     * 上下文用量面板的会话级明细，按 sessionId 缓存。
+     *
+     * 数据全部来自本地 llm_call_records，不额外请求上游：
+     * 每次 LLM 调用后刷新一次即可，面板打开时读缓存，避免反复查库。
+     */
+    private val _sessionStats = MutableStateFlow<Map<String, SessionStatsUi>>(emptyMap())
+    val sessionStats: StateFlow<Map<String, SessionStatsUi>> = _sessionStats.asStateFlow()
+
+    /**
+     * 会话内的调用时间线，按 sessionId 缓存。轮末统计行展开明细时按轮时间窗切片，
+     * 与 [refreshSessionStats] 同源于 llm_call_records，随每次调用结束一起刷新。
+     */
+    private val _sessionCallPoints = MutableStateFlow<Map<String, List<SessionCallPoint>>>(emptyMap())
+    val sessionCallPoints: StateFlow<Map<String, List<SessionCallPoint>>> = _sessionCallPoints.asStateFlow()
+
+    /**
+     * 会话内的工具执行时间线，按 sessionId 缓存。
+     *
+     * 与 [sessionCallPoints] 并列：后者是模型调用时间线，本项是工具执行时间线。
+     * 轮末明细要把工具耗时归到具体一轮，而轮次边界来自消息时间戳，故这里存原始区间。
+     */
+    private val _sessionToolPoints =
+        MutableStateFlow<Map<String, List<com.nox.feature.agent.data.local.dao.ToolTimePoint>>>(emptyMap())
+    val sessionToolPoints:
+        StateFlow<Map<String, List<com.nox.feature.agent.data.local.dao.ToolTimePoint>>> =
+        _sessionToolPoints.asStateFlow()
+
+    /** 刷新某个会话的用量明细；面板打开与每次调用结束都会调。 */
+    fun refreshSessionStats(sid: String, expectedCalls: Int = 0) {
+        viewModelScope.launch {
+            // 调用记录由 workflow 在 finally 里异步落库，与这里不是同一个协程，先后顺序无保证。
+            // 查早了会读到「本轮记录还没写进去」的快照，表现为气泡统计行里：
+            //   ↑↓ token 走消息表兜底照样显示，
+            //   但首 token / 输出速度只认调用记录，于是右边两项过一会儿才冒出来。
+            //
+            // 只在「本次确实刚发生过一次成功调用」时才补查一次（expectedCalls = 1）。
+            // 失败/取消的调用不会写进 getSessionCallPoints（它带 status='success' 过滤），
+            // 没记录时补查也是白等，所以不重试。
+            // 判据是「这次查到的最后一条，比上次看到的更新」，而不是「一条都没有」：
+            // 历史会话本来就有记录，points 非空但本轮那条还没落库，
+            // 只看 isEmpty 的话永远不会补查，表现就是本轮统计行右边两项一直不出来。
+            val seenPoints = _sessionCallPoints.value[sid]
+            val seenLatest = seenPoints?.lastOrNull()?.createdAt ?: 0L
+            val seenCount = seenPoints?.size ?: 0
+            var points = runCatching {
+                llmCallRecordDao.getSessionCallPoints(sid).first()
+            }.getOrDefault(emptyList())
+            if (expectedCalls > 0) {
+                // 退避重试而不是只查一次：写库发生在 workflow 的 finally，
+                // 那一段还要先算 reasoning plan 再 insert，且中间还要走完
+                // actionQueue 的后续步骤，慢的时候是秒级而不是毫秒级。
+                // 累计最多等 12 秒（见 CALL_POINT_RETRY_DELAYS_MS），
+                // 绝大多数情况第一档 120ms 就命中，不会真等到最后。
+                //
+                // 判据用「记录条数变多 或 createdAt 变新」：
+                // 只比 createdAt 的话，同一毫秒写入的两条记录会被判成「没更新」，
+                // 于是把已有的旧数据当成最终结果 break 掉。
+                for (delayMs in CALL_POINT_RETRY_DELAYS_MS) {
+                    val newest = points.lastOrNull()?.createdAt ?: 0L
+                    if (points.size > seenCount || newest > seenLatest) break
+                    kotlinx.coroutines.delay(delayMs)
+                    points = runCatching {
+                        llmCallRecordDao.getSessionCallPoints(sid).first()
+                    }.getOrDefault(emptyList())
+                }
+            }
+            if (points.isNotEmpty()) {
+                _sessionCallPoints.value = _sessionCallPoints.value + (sid to points)
+            }
+            runCatching { toolExecutionRecordDao.getSessionToolTimeline(sid).first() }
+                .getOrNull()
+                ?.let { toolPoints ->
+                    _sessionToolPoints.value = _sessionToolPoints.value + (sid to toolPoints)
+                }
+            val stats = runCatching {
+                val summary = llmCallRecordDao.getSessionSummary(sid).first()
+                val ttfbSamples = llmCallRecordDao.getSessionTtfbSamples(sid).first()
+                // 子代理与缓存失效都要跨行/跨会话统计，与主汇总并行取，任一失败按 0 处理，
+                // 不让附属指标拖垮整块面板。
+                val subagent = runCatching {
+                    llmCallRecordDao.getSubagentSummary(sid).first()
+                }.getOrNull()
+                val missTokens = runCatching {
+                    llmCallRecordDao.getNonIncrementalMissTokens(sid).first()
+                }.getOrDefault(0L)
+                SessionStatsUi(
+                    calls = summary.calls,
+                    chatCalls = summary.chatCalls,
+                    compactionCalls = summary.compactionCalls,
+                    inputTokens = summary.inputTokens,
+                    outputTokens = summary.outputTokens,
+                    cachedInputTokens = summary.cachedInputTokens,
+                    cacheCreationTokens = summary.cacheCreationTokens,
+                    errors = summary.errors,
+                    cancelledCalls = summary.cancelledCalls,
+                    // 轮数从消息表算（排除压缩锚点/摘要），calls 是模型调用次数（= 步数）。
+                    turns = runCatching { agentMessageDao.getUserTurnCount(sid) }.getOrDefault(0),
+                    avgTtfbMillis = summary.avgTtfbMillis,
+                    avgHeadersMillis = summary.avgHeadersMillis,
+                    avgTtfbWithHeadersMillis = summary.avgTtfbWithHeadersMillis,
+                    avgDurationMillis = summary.avgDurationMillis,
+                    totalDurationMillis = summary.totalDurationMillis,
+                    retryCount = summary.retryCount,
+                    maxContextTokens = summary.maxContextTokens,
+                    lastCompactionInputTokens = summary.lastCompactionInputTokens,
+                    lastCompactionCachedTokens = summary.lastCompactionCachedTokens,
+                    compactionOutputTokens = summary.compactionOutputTokens,
+                    compactionInputTokens = summary.compactionInputTokens,
+                    decodeMillis = summary.decodeMillis,
+                    decodeTokens = summary.decodeTokens,
+                    ttfbSamples = ttfbSamples,
+                    // 工具耗时取实测埋点累加：旧实现用「相邻两次调用之间的空档」反推，
+                    // 那段空档混着网络往返与用户授权等待，会系统性高估工具耗时，
+                    // 且与面板（挂钟 − 模型用时）算法不同，同一任务出现两个数。
+                    toolMillis = toolExecutionRecordDao.getSessionToolMillisOnce(sid),
+                    reasoningTokens = summary.reasoningTokens,
+                    subagentCount = subagent?.subagentCount ?: 0,
+                    subagentPromptTokens = subagent?.promptTokens ?: 0L,
+                    subagentCachedTokens = subagent?.cachedTokens ?: 0L,
+                    subagentOutputTokens = subagent?.outputTokens ?: 0L,
+                    nonIncrementalMissTokens = missTokens
+                )
+            }.getOrNull() ?: return@launch
+            _sessionStats.value = _sessionStats.value + (sid to stats)
+        }
+    }
+
     private val _llmCallEvents = MutableSharedFlow<LlmCallEvent>(extraBufferCapacity = 16)
     /** 每次单次 LLM 请求返回事件（携带单次 Token 统计）。 */
     val llmCallEvents: SharedFlow<LlmCallEvent> = _llmCallEvents.asSharedFlow()
@@ -1288,7 +1421,7 @@ class AIAgentViewModel @Inject constructor(
             PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(context, AGENT_COMPLETE_CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_menu_info_details)
+            .setSmallIcon(com.nox.feature.settings.data.repository.AppIconManager.smallIconRes(context))
             .setContentTitle(context.getString(R.string.agent_complete_notification_title))
             .setContentText(agentCompleteNotificationBody(userRequest))
             .setContentIntent(openAppIntent)
@@ -1330,6 +1463,28 @@ class AIAgentViewModel @Inject constructor(
 
         /** 子代理卡片状态保留条数：只服务当前展示，超出按开始时间淘汰最早的一批。 */
         const val MAX_SUBAGENT_CARDS = 50
+        /**
+         * 调用记录落库与统计刷新之间的竞态等待：查不到本轮记录时按这些间隔依次重查。
+         *
+         * 为什么不止一次：写库在 workflow 的 finally 里，insert 之前还要算 reasoning plan、
+         * 拼整行实体，出现一次 120ms 内写不完很常见。三次退避累计最多 720ms，
+         * 足够覆盖正常写入；仍查不到说明这次调用没进 status='success'（失败/取消），
+         * 继续等也没意义，循环自然结束。
+         */
+        // 退避重试的时间点（累计，不是每段间隔）：
+        //   120 → 360 → 840 → 1840 → 3840 → 7840 → 11840ms
+        //
+        // 为什么跨度要拉到 12 秒：调用记录的 insert 在 workflow 的 finally 里，
+        // 而 AssistantText 事件在 finally 之前很早就发出了（中间还要走
+        // actionQueue 的后续步骤）。实测新会话首条消息的右半边
+        // （首 token / 输出速度）要等好几秒才出现，720ms 完全不够。
+        // 早先只配 120/240/360，靠的是 ChatInputBar 的 LaunchedEffect
+        // 碰巧又跑一次补上，属于运气而不是设计。
+        //
+        // 前几档保持短间隔：绝大多数情况（旧会话、快速轮次）在 120ms 内就命中，
+        // 不需要真的等到最后。只有落库确实慢时才逐步退到秒级。
+        private val CALL_POINT_RETRY_DELAYS_MS =
+            longArrayOf(120L, 240L, 480L, 1000L, 2000L, 4000L, 4000L)
         /** wakeLock 超时保险：构建、装依赖类工具动辄十几分钟，给足 60 分钟；任务正常结束会主动释放。 */
         const val KEEPALIVE_TIMEOUT_MS = 60 * 60 * 1000L
 
@@ -1380,6 +1535,8 @@ class AIAgentViewModel @Inject constructor(
                     else -> createAndUpsertSession(path)
                 }
                 _currentSessionId.value = targetId
+                // 启动即进最近会话，同样要收尾僵尸占位行（否则一打开就看到卡在「执行中」）。
+                cleanupStalePendingTools(targetId)
 
                 // 异步回收多余的空会话（保留当前 targetId），在后台执行，不卡主线程与首帧渲染。
                 if (recent != null) {
@@ -1782,7 +1939,10 @@ class AIAgentViewModel @Inject constructor(
             request = AgentNotificationFormatter.buildMessage(items),
             projectRoot = _currentWorkspace.value,
             targetSessionId = sessionId,
-            notificationSeqs = items.map { it.seq }
+            notificationSeqs = items.map { it.seq },
+            // 用户插话在 interjectQueuedRequest 里已即时落库成气泡，这里若再 persist 会多出一条重复消息；
+            // 后台任务 / 子代理等系统通知仍走正常落库，因为它们本身没有提前落过。
+            persistUserMessage = items.none { it.kind == AgentNotificationKind.USER_MESSAGE }
         )
     }
 
@@ -1884,6 +2044,24 @@ class AIAgentViewModel @Inject constructor(
         val queue = _queuedRequests.value[sid] ?: return
         val req = queue.firstOrNull { it.id == id } ?: return
         _queuedRequests.value = _queuedRequests.value + (sid to queue.filterNot { it.id == id })
+        // 立刻把用户原话落库成一条 user 消息：本轮还在跑，通知要等下一批工具结果才搭车送达，
+        // 只靠通知的话用户说完这句后界面上长时间什么都没有，无法确认自己插的话是否被听见。
+        // 落库后由消息流渲染成正常用户气泡（含附件）；flushPendingNotifications 侧对用户插话
+        // 关闭 persistUserMessage，避免同一个状态再落一遍造成重复气泡。
+        viewModelScope.launch {
+            runCatching {
+                messagePersistenceUseCase.persist(
+                    sessionId = sid,
+                    role = MessageRole.USER,
+                    content = req.request,
+                    attachments = req.inputAttachments,
+                    isUserInterjection = true
+                )
+                sessionUseCase.touch(sid, messagePersistenceUseCase.nextTimestamp())
+            }.onFailure {
+                FileLogger.w(TAG, "interject persist failed: ${it.message}")
+            }
+        }
         deliverSystemEvent(
             sid,
             PendingNotification(
@@ -1891,7 +2069,9 @@ class AIAgentViewModel @Inject constructor(
                 sourceId = sid,
                 title = "",
                 outcome = NotificationOutcome.COMPLETED,
-                message = req.request
+                message = req.request,
+                // 图片随插话一起带上，否则通知文本里只有文字，用户插的话里的图在聊天窗口看不到。
+                images = req.inputImages
             )
         )
     }
@@ -2263,10 +2443,18 @@ class AIAgentViewModel @Inject constructor(
                             outputTokens = event.outputTokens,
                             cachedInputTokens = event.cachedInputTokens,
                             firstTokenLatencyMs = latencyMs,
-                            generationSpeedMilli = speedMilli
+                            generationSpeedMilli = speedMilli,
+                            // 首 token 与总耗时随消息一起落库：气泡统计行右半边
+                            // 从此与左半边同源同步，不再出现「先显示一半、过几秒补上」。
+                            ttfbMillis = event.ttfbMillis,
+                            durationMillis = event.durationMillis
                         )
                         if (event.inputTokens > 0 || event.outputTokens > 0) {
                             _llmCallEvents.tryEmit(LlmCallEvent(sessionId, event.inputTokens, event.outputTokens, event.cachedInputTokens))
+                            // 每次调用结束刷一次会话统计与调用时间线，面板与轮末明细都读这两份缓存。
+                            // expectedCalls = 1：这次事件本身就代表刚发生一次调用，
+                            // 库里理应有对应记录；查不到就是落库还没完成，需要等一下重查。
+                            refreshSessionStats(sessionId, expectedCalls = 1)
                             // 同步写库：工具循环下一轮 CallLlm 前会重读 lastInputTokens 判断压缩，
                             // 异步写库可能读到压缩前的旧大值导致重复触发压缩。
                             runCatching {
@@ -2279,6 +2467,7 @@ class AIAgentViewModel @Inject constructor(
                             // 上游没给 token 时也透出一次 0 事件，驱动面板用兜底路径刷新，
                             // 否则最近 input/output 一直停在上一轮真实值，上游切换无感。
                             _llmCallEvents.tryEmit(LlmCallEvent(sessionId, 0, 0, 0))
+                            refreshSessionStats(sessionId, expectedCalls = 1)
                         }
                         event.persisted?.complete(Unit)
                     }
@@ -2348,6 +2537,20 @@ class AIAgentViewModel @Inject constructor(
                         setRetryState(sessionId, null)
                         setKeySwitchState(sessionId, null)
                         setCompacting(sessionId, false)
+                        // 整轮结束时补刷一次会话统计，必须带重试。
+                        //
+                        // 调用记录由 workflow 在 finally 里写库，与 AssistantText 事件
+                        // 不是同一个协程：那次事件触发补查时 insert 往往还没执行完
+                        // （insert 前还要算 reasoning plan）。
+                        //
+                        // 实测教训：先前这里写成 refreshSessionStats(sessionId)
+                        // （不带 expectedCalls，只读一次库），新会话首条消息的右半边
+                        // （首 token / 输出速度）仍要等好几秒才出现——靠的是
+                        // ChatInputBar 的 LaunchedEffect 碰巧又跑了一次才补上。
+                        //
+                        // 所以这里必须传 expectedCalls = 1 走退避重试（120/240/360ms）：
+                        // 不带就是「只读一次」，早于 insert 就永远读不到。
+                        refreshSessionStats(sessionId, expectedCalls = 1)
                         // 子代理会话完成时通知父会话（异步回调）
                         if (isSub) {
                             sessionUseCase.getSessionById(sessionId)?.parentId?.let { parentId ->
@@ -3099,6 +3302,29 @@ class AIAgentViewModel @Inject constructor(
         _currentSessionId.value = id
         // 本二改版固定以完整权限运行：切到任何会话时把其模式拉回 AUTO（不再提供模式切换按钮）。
         ensureAutoMode(id)
+        cleanupStalePendingTools(id)
+        // 进会话时把调用时间线读进来。
+        //
+        // sessionCallPoints 是纯内存缓存（Map<sessionId, List<SessionCallPoint>>），
+        // 进程重启后为空，而气泡里的「首 token 平均 / 输出速度」只认这份数据
+        // （↑↓ token 能退回消息表兜底，这两项没有对应字段）。结果是冷启动打开历史会话时，
+        // 统计行只剩左半边，右边两项一直不出现，直到又发一条消息才补上。
+        refreshSessionStats(id)
+    }
+
+    /**
+     * 进会话时收尾僵尸「执行中」占位行。
+     *
+     * 占位行只在「这一轮真的还在跑」时该保留。冷启动清理只在 ViewModel 初始化跑一次，
+     * 进程没重启时（工具执行中应用被杀又立即重启、或本轮被强制中断）就清不到，
+     * 表现为消息列表卡在最后一条不动。这里按内存里的运行状态即时判定。
+     */
+    private fun cleanupStalePendingTools(sessionId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val running = agentRunStateStore.snapshot(sessionId)?.running == true
+            // messagesState 是 Room Flow，UPDATE 后会自动推新数据，不需要手动重载。
+            sessionUseCase.cleanupPendingIfIdle(sessionId, running)
+        }
     }
 
     /** 会话模式归一为 AUTO（全权限，不弹授权）；已是 AUTO 时不做写入。 */

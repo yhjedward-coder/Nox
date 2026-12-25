@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Nox</string>
+    <string name="app_name">AiMax</string>
     <string name="common_tool_missing_argument">Missing parameter: %1$s.</string>
     <string name="plan_mode_invalid_action">Invalid action: %1$s. Supported values: enter or exit.</string>
     <string name="plan_mode_already_active">Already in PLAN mode.</string>
@@ -230,10 +230,32 @@
 
     <!-- Storage page -->
     <string name="settings_storage">Storage</string>
+    <string name="legacy_migration_title">Migrate legacy data</string>
+    <string name="legacy_migration_desc">Move everything from the pre-rename com.aigo package into this app: chats, providers and models, MCP servers, plugins, skills, memories, settings and workspace records. Requires host root; existing empty data is backed up first.</string>
+    <string name="legacy_migration_legacy_package">Legacy package</string>
+    <string name="legacy_migration_installed">Installed</string>
+    <string name="legacy_migration_missing">Not found</string>
+    <string name="legacy_migration_sessions">Chats</string>
+    <string name="legacy_migration_providers">Providers</string>
+    <string name="legacy_migration_size">Legacy data size</string>
+    <string name="legacy_migration_workdir">Legacy workspace folder</string>
+    <string name="legacy_migration_workdir_missing">Missing</string>
+    <string name="legacy_migration_channel">Root channel</string>
+    <string name="legacy_migration_diagnostics">Channel probe results (why the legacy package is not visible)</string>
+    <string name="legacy_migration_breakdown">Size breakdown</string>
+    <string name="legacy_migration_free_space">Free on target</string>
+    <string name="legacy_migration_skip_hint">Gradle caches and dependency folders inside the container are not copied; they are re-downloaded on rebuild. Everything else is copied in full.</string>
+    <string name="legacy_migration_include_rootfs">Include container environment</string>
+    <string name="legacy_migration_include_rootfs_hint">The container rootfs can exceed 20 GB and makes migration much slower. Enable only to keep the dev environment from the old container.</string>
+    <string name="legacy_migration_recheck">Check again</string>
+    <string name="legacy_migration_start">Start migration</string>
+    <string name="legacy_migration_confirm_title">Migrate legacy data now?</string>
+    <string name="legacy_migration_confirm_body">This stops both packages, copies com.aigo data into com.aimax, and renames Download/AiGo/AiGo开发 to Download/AiGo/AiMax开发. Current empty data is kept in a backup folder. Fully quit and reopen the app afterwards.</string>
+    <string name="legacy_migration_confirm_action">Migrate</string>
     <string name="settings_session_management">Session Management</string>
     <string name="settings_session_detail">Session Messages</string>
     <string name="storage_refresh">Rescan</string>
-    <string name="storage_total_title">Used by Nox</string>
+    <string name="storage_total_title">Used by AiMax</string>
     <string name="storage_scanning">Calculating…</string>
     <string name="storage_device_free">%1$s free of %2$s</string>
     <string name="storage_section_breakdown">Breakdown</string>
@@ -286,8 +308,15 @@
     <string name="settings_app_icon">App icon</string>
     <string name="app_icon_sheet_title">App icon</string>
     <string name="app_icon_sheet_hint">The app returns to the home screen after switching; some launchers take a few seconds to refresh.</string>
-    <string name="app_icon_default">Default</string>
-    <string name="app_icon_glasses">Green glasses</string>
+    <string name="app_icon_kun_default">Kun · Gold</string>
+    <string name="app_icon_change_hint">Tap to change app icon</string>
+    <string name="app_icon_kun_moyu">Kun · Ink</string>
+    <string name="app_icon_kun_tianqing">Kun · Sky</string>
+    <string name="app_icon_kun_zheshi">Kun · Ochre</string>
+    <string name="app_icon_kun_biyu">Kun · Jade</string>
+    <string name="app_icon_kun_zishou">Kun · Violet</string>
+    <string name="app_icon_default">Green glasses</string>
+    <string name="app_icon_glasses">Blue cats</string>
     <string name="app_icon_wrench">Wrench cat</string>    <string name="theme_auto">Auto</string>
     <string name="theme_dark">Dark</string>
     <string name="theme_light">Light</string>
@@ -417,11 +446,6 @@
     <string name="settings_category_background">Background</string>
     <string name="settings_category_system_permissions">System permissions</string>
     <string name="settings_user_guide">User Guide</string>
-    <string name="settings_sponsor">Sponsor</string>
-    <string name="sponsor_title">Support Nox</string>
-    <string name="sponsor_desc">If Nox helps you, feel free to buy me a coffee</string>
-    <string name="sponsor_qr_desc">Sponsorship QR code</string>
-    <string name="sponsor_thanks">Thanks for your support</string>
 
     <!-- i18n: UI strings -->
     <!-- Common -->
@@ -434,6 +458,19 @@
     <string name="common_paste">Paste</string>
     <string name="common_allow">Allow</string>
     <string name="common_close">Close</string>
+    <string name="root_access_title">Root access</string>
+    <string name="root_access_checking">Checking su…</string>
+    <string name="root_access_disabled_probe_hint">su is not probed while Root is off. Enabling it will probe su and request authorization.</string>
+    <string name="root_access_su_available">uid 0 available via %1$s</string>
+    <string name="root_access_su_unavailable">No usable su found, or su has not granted AiMax access</string>
+    <string name="root_access_enable_title">Enable Root tool</string>
+    <string name="root_access_enable_desc">Off by default. When enabled, the AI can see the host Root tool. Each command still requires confirmation unless the separate skip-confirmation option is enabled.</string>
+    <string name="root_access_other_data_title">Allow access to other apps’ data</string>
+    <string name="root_access_other_data_desc">Allow Root commands to read or modify private app directories such as /data/user/0/package. Highly sensitive; when off, matching paths and recursive scans are blocked.</string>
+    <string name="root_access_skip_confirm_title">Skip per-command confirmation</string>
+    <string name="root_access_skip_confirm_desc">When enabled, policy-approved Root commands no longer prompt individually. The sensitive-data toggle and hard denials for critical system areas remain independent.</string>
+    <string name="root_access_hard_denies">Writes to critical system directories, remounting system partitions, shells/interpreters, and unclassifiable commands are always blocked.</string>
+    <string name="root_access_recheck">Recheck</string>
     <string name="common_clear">Clear</string>
     <string name="common_more">More</string>
     <string name="workbench_split_handle">Drag to resize panes</string>
@@ -482,7 +519,7 @@
     <string name="credential_auto_inject_title">Auto-inject credentials</string>
     <string name="credential_auto_inject_hint">Sync git credentials saved in the app to this remote server, effective only for repositories under the current workspace root. Does not affect your manual git usage on the server.</string>
     <string name="credential_auto_inject_prompt_title">Auto-inject git credentials?</string>
-    <string name="credential_auto_inject_prompt_body">Allow Nox to sync git credentials saved in the app to this remote server? It only applies to repositories under the current workspace root and will not modify the server\'s global git config.</string>
+    <string name="credential_auto_inject_prompt_body">Allow AiMax to sync git credentials saved in the app to this remote server? It only applies to repositories under the current workspace root and will not modify the server\'s global git config.</string>
     <string name="credential_auto_inject_enable">Enable</string>
     <string name="common_rename">Rename</string>
     <string name="common_hide">Hide</string>
@@ -530,9 +567,9 @@
     <string name="chat_fast_mode_cost_hint">Faster responses may incur additional charges</string>
     <string name="chat_touch_lock">Touch lock</string>
     <string name="touch_lock_active_title">Touch lock active</string>
-    <string name="touch_lock_hold_hint">Hold %1$d s to exit</string>
-    <string name="touch_lock_holding_countdown">Keep holding (%1$d s)</string>
-    <string name="touch_lock_unlock_cd">Hold for 3 seconds to exit touch lock</string>
+    <string name="touch_lock_hold_hint">Hold %1$s s to exit</string>
+    <string name="touch_lock_holding_countdown">Keep holding (%1$s s)</string>
+    <string name="touch_lock_unlock_cd">Hold for %1$s seconds to exit touch lock</string>
     <string name="chat_fast_mode_active_description">Fast mode on, reasoning %1$s</string>
     <string name="chat_reasoning_effort">Reasoning effort</string>
     <string name="chat_reasoning_effort_none">None</string>
@@ -590,8 +627,15 @@
     <string name="agent_model_not_selected">Not selected</string>
     <!-- About -->
     <string name="about_version">Version</string>
-    <string name="about_community">Community Group</string>
-    <string name="about_community_copied">Group number copied</string>
+    <string name="about_community">Contact email</string>
+    <string name="about_app_name_slogan_title">What\'s new</string>
+    <string name="about_release_notes_more">More release notes (%1$d versions)</string>
+    <string name="about_release_notes_collapse">Collapse release notes</string>
+    <string name="about_release_notes_loading">Fetching release info…</string>
+    <string name="about_release_notes_empty">No releases yet. Release notes will appear here after the first version is published.</string>
+
+
+    <string name="about_community_copied">Email copied</string>
     <string name="about_github_repo">GitHub Repository (upstream)</string>
     <string name="about_github_upstream_nox">Nox upstream</string>
     <string name="about_github_upstream_aicode">AiCode upstream</string>
@@ -603,12 +647,18 @@
     <string name="about_up_to_date">Already up to date</string>
     <string name="about_up_to_date_detail">Current version v%1$s, already the latest Release on GitHub.</string>
     <string name="about_new_version_found">New version available</string>
+    <string name="about_new_version_same">Fix update for v%1$s</string>
+    <string name="about_new_version_same_detail">Version number unchanged — this is a fix release. Updating is recommended:</string>
     <string name="about_download">Download</string>
     <string name="about_later">Later</string>
     <string name="about_check_failed">Check failed</string>
     <string name="about_ok">OK</string>
     <string name="about_parse_version_failed">Cannot parse the latest version number</string>
     <string name="about_network_error">Network error</string>
+    <string name="about_rate_limited">GitHub API rate limit — retry in %1$d min</string>
+    <string name="about_rate_limited_detail">Unauthenticated requests are limited to 60 per hour per IP and the quota is used up. This does not mean you are on the latest version; try again later.</string>
+    <string name="about_http_error">Version query failed (HTTP %1$d)</string>
+    <string name="about_parse_error">Could not parse version info</string>
     <string name="about_auto_check_update">Auto check for updates</string>
     <string name="about_auto_check_update_desc">Check for new versions when the app opens</string>
     <string name="about_update_channel">Update Channel</string>
@@ -635,24 +685,25 @@
     <string name="about_update_download_failed">Download failed</string>
     <string name="about_update_download_failed_hint">Change the mirror in Settings → About → Download mirror and retry</string>
     <string name="about_update_retry">Retry</string>
+    <string name="about_update_no_asset">No download URL: the update check was likely rate-limited by GitHub. Retry later, or use "Open in browser" to get the APK.</string>
     <string name="about_update_verify_not_apk">The downloaded file is not a valid package</string>
     <string name="about_update_verify_package">The package does not match this app</string>
     <string name="about_update_verify_signature">Package signature differs from this app — download in browser instead</string>
     <string name="about_update_verify_not_newer">Package version is not newer than the installed one</string>
     <string name="about_update_install_failed">No app available to install packages</string>
 
-    <string name="agreement_title">Welcome to Nox</string>
+    <string name="agreement_title">Welcome to AiMax</string>
     <string name="agreement_terms">User Agreement</string>
     <string name="agreement_privacy">Privacy Policy</string>
-    <string name="agreement_notice_prefix">"Before using Nox, please read and agree to the "</string>
+    <string name="agreement_notice_prefix">"Before using AiMax, please read and agree to the "</string>
     <string name="agreement_terms_link">User Agreement</string>
     <string name="agreement_notice_conjunction">" and "</string>
     <string name="agreement_privacy_link">Privacy Policy</string>
     <string name="agreement_notice_suffix">" to understand the usage rules and data handling practices.\n\nBy tapping “Agree and continue”, you confirm that you have read and agree to both documents."</string>
     <string name="agreement_accept">Agree and continue</string>
     <string name="agreement_decline">Disagree</string>
-    <string name="agreement_terms_url">https://xzyy03.github.io/Nox/en/terms.html</string>
-    <string name="agreement_privacy_url">https://xzyy03.github.io/Nox/en/privacy.html</string>
+    <string name="agreement_terms_url">https://github.com/steveneng2020/AiMax/blob/main/docs-site/docs/en/terms.md</string>
+    <string name="agreement_privacy_url">https://github.com/steveneng2020/AiMax/blob/main/docs-site/docs/en/privacy.md</string>
 
     <!-- Ask User Question -->
     <string name="ask_confirm_title">AI needs your confirmation</string>
@@ -777,6 +828,23 @@
     <string name="session_group_pinned">Pinned</string>
     <string name="session_group_month_format">MMMM yyyy</string>
     <string name="chat_settings">Settings</string>
+    <string name="chat_drawer_plugin_section">Plugins</string>
+    <string name="chat_drawer_plugin_source">Plugin %1$s</string>
+    <string name="chat_drawer_more_plugins">More plugins</string>
+    <string name="touch_lock_unlock_hint">Hold to unlock</string>
+    <string name="touch_lock_brightness_denied">Without the “Modify system settings” permission, touch lock only blocks touches and will not dim the screen.</string>
+    <string name="plugin_menu_export">Export plugin package</string>
+    <string name="plugin_menu_share">Share plugin package (without user data)</string>
+    <string name="plugin_menu_hide">Hide from drawer</string>
+    <string name="plugins_export_failed">Export failed. Make sure the plugin is fully installed.</string>
+    <string name="plugins_export_failed_reason">Export failed: %1$s</string>
+    <string name="plugins_export_done">Saved to: %1$s</string>
+    <string name="plugins_share_failed">Unable to open the share sheet</string>
+    <string name="plugins_share_package">Share plugin package</string>
+    <string name="plugins_drawer_visibility_title">Drawer visibility</string>
+    <string name="plugins_drawer_visibility_hint">Turned off, this entry disappears from the side drawer. The plugin itself keeps working.</string>
+    <string name="plugins_drawer_more_row_hint">The “More plugins” row at the bottom of the drawer. Turn it off and reopen from Settings.</string>
+    <string name="plugins_store_export_share">Download and share package</string>
     <string name="chat_pin_session">Pin to Top</string>
     <string name="chat_unpin_session">Unpin</string>
     <string name="chat_delete_session">Delete Session</string>
@@ -844,7 +912,7 @@
     <string name="editor_binary_unsupported">Binary file, opening not supported</string>
 
     <!-- Chat Input Bar -->
-    <string name="chat_input_placeholder">Ask Nox to do it</string>
+    <string name="chat_input_placeholder">Ask AiMax to do it</string>
     <string name="chat_queue_hint">AI is busy, press enter to queue the message</string>
     <string name="chat_input_expand">Expand input box</string>
     <string name="chat_mention_loading">Loading files…</string>
@@ -900,6 +968,10 @@
     <string name="chat_cache_hit_rate">Cache hit rate %1$s</string>
     <string name="chat_status_generating">Generating</string>
     <string name="chat_status_thinking">Thinking</string>
+    <!-- Appended after 3s of waiting; measured median TTFB is 6.3s, P90 14.9s. -->
+    <string name="chat_status_waited">%1$ds elapsed</string>
+    <string name="chat_status_normal_wait">normal</string>
+    <string name="chat_status_server_slow">Server is slow</string>
     <string name="chat_status_calling_tool">Calling tool</string>
     <string name="chat_status_running_command">Running command</string>
     <string name="chat_status_editing_file">Editing file</string>
@@ -1057,7 +1129,7 @@
     <!-- Credential List -->
     <string name="credential_empty_hint">No credentials yet, tap + to add</string>
     <string name="credential_empty_title">No Git Credentials</string>
-    <string name="credential_empty_desc">Tap + in the top right to sign in with GitHub or add an access token. Nox then authenticates pushes and pulls automatically</string>
+    <string name="credential_empty_desc">Tap + in the top right to sign in with GitHub or add an access token. AiMax then authenticates pushes and pulls automatically</string>
 
     <!-- Credential Add / Quick Login -->
     <string name="credential_add_sheet_title">Add Credential</string>
@@ -1090,7 +1162,7 @@
     <string name="credential_device_waiting_desc">Credentials will be bound and saved automatically once authorized</string>
     <string name="credential_device_success_title">Authorization Successful</string>
     <string name="credential_device_success">Signed in as %1$s and credential saved</string>
-    <string name="credential_device_install_required">Signed in as %1$s. You still need to install Nox on your repositories before pushing/pulling code.</string>
+    <string name="credential_device_install_required">Signed in as %1$s. You still need to install AiMax on your repositories before pushing/pulling code.</string>
     <string name="credential_device_install_now">Install</string>
     <string name="credential_device_install_later">Later</string>
     <string name="credential_device_failed_title">Authorization Incomplete</string>
@@ -1391,7 +1463,7 @@
     <string name="mcp_details">Details</string>
 
     <!-- Custom Prompts -->
-    <string name="prompts_title">System rules</string>
+    <string name="prompts_title">Prompts</string>
     <string name="prompts_sort_long_press">Long-press to reorder</string>
     <string name="prompts_empty">No fragments available</string>
     <string name="prompts_source_project">Project</string>
@@ -1924,7 +1996,7 @@
     <string name="crash_restart">Restart app</string>
     <string name="crash_exit">Exit app</string>
     <string name="crash_log_hint">Full log files at: %1$s</string>
-    <string name="crash_report_title">Nox Crash Report</string>
+    <string name="crash_report_title">AiMax Crash Report</string>
     <string name="crash_report_time">Time: %1$s</string>
     <string name="crash_report_version">Version: %1$s</string>
     <string name="crash_report_device">Device: %1$s</string>
@@ -2180,4 +2252,109 @@
     <string name="session_mgmt_tag_remote_connected">Remote · Connected</string>
     <string name="session_mgmt_tag_remote_offline">Remote / Offline</string>
     <string name="session_mgmt_view_content">View Messages</string>
+    <string name="chat_clipboard_image_hint">Image in clipboard — tap to attach</string>
+    <string name="touch_lock_hold_title">Unlock duration</string>
+    <string name="touch_lock_hold_desc">How long you must hold the screen to exit touch-lock mode. Shorter is easier to unlock, but also easier to trigger by accident.</string>
+    <string name="touch_lock_hold_seconds">%1$s sec</string>
+    <string name="touch_lock_hold_seconds_decimal">%1$s sec</string>
+    <string name="touch_lock_hold_min_hint">0.1 sec (tap)</string>
+    <string name="touch_lock_hold_max_hint">5 sec</string>
+    <string name="chat_clipboard_image_dismiss">Dismiss</string>
+    <string name="plugin_menu_block">Block this plugin</string>
+    <string name="plugin_blocked_toast">Blocked \"%1$s\"</string>
+    <string name="plugin_unblocked_toast">Unblocked \"%1$s\"</string>
+    <string name="plugins_blocked_entry">Blocked plugins</string>
+    <string name="plugins_blocked_empty">No plugins blocked</string>
+    <string name="plugins_update_action">Update</string>
+
+    <!-- Context usage panel -->
+    <string name="context_panel_title">Context usage</string>
+    <string name="context_panel_estimated">Estimated</string>
+    <string name="context_panel_section_context">Context usage</string>
+    <string name="context_panel_section_tokens">Token usage</string>
+    <string name="context_panel_section_performance">Performance</string>
+    <string name="context_panel_section_calls">Call breakdown</string>
+    <string name="context_panel_section_compaction">Compaction</string>
+    <string name="context_panel_input">Input</string>
+    <string name="context_panel_output">Output</string>
+    <string name="context_panel_output_with_reasoning">%1$s (reasoning %2$s)</string>
+    <string name="context_panel_cache_hit">Cache hit (total)</string>
+    <string name="context_panel_cache_miss">Cache miss</string>
+    <string name="context_panel_cache_write">Cache write</string>
+    <string name="context_panel_ttfb">Time to first token</string>
+    <string name="context_panel_avg_duration">Average duration</string>
+    <string name="context_panel_tps">Output speed</string>
+    <string name="context_panel_total_calls">Total calls</string>
+    <string name="context_panel_chat_calls">Chat calls</string>
+    <string name="context_panel_compaction_calls">Compaction calls</string>
+    <string name="context_panel_errors">Failed</string>
+    <string name="context_panel_retries">Retries</string>
+    <string name="context_panel_compact_now">Compact context now</string>
+    <string name="context_panel_compacting">Compacting…</string>
+    <string name="context_panel_no_data">No calls recorded yet</string>
+    <string name="chat_user_interjection_label">Your request while the run was active</string>
+    <string name="chat_interjection_header">You interjected mid-run. Your message:</string>
+    <string name="chat_bg_user_interjection">You inserted a message while the agent was working</string>
+    <string name="chat_interjection_ack">New request received and prioritized.</string>
+    <!-- Context usage button semantics (screen reader) -->
+    <!-- Context usage button semantics -->
+    <string name="context_btn_normal">Context %1$d%% used, tap to view usage</string>
+    <string name="context_btn_warn">Context reached %1$d%%, tap to compact now</string>
+    <string name="context_panel_close">Close</string>
+<string name="context_panel_cache_read">Cache read</string>
+    <string name="context_panel_section_session">Session</string>
+    <string name="context_panel_section_auto_compact">Auto-compact</string>
+    <string name="context_panel_last_compaction">Last compaction (single)</string>
+    <string name="context_panel_compaction_total">Compaction output (%1$d total)</string>
+    <string name="context_panel_subagent_count">Subagents (%1$d)</string>
+    <string name="context_panel_subagent_output">Subagent output</string>
+    <string name="context_panel_non_incremental_miss">Non-incremental miss</string>
+    <string name="context_panel_rounds_steps">%1$d rounds · %2$d steps</string>
+    <string name="context_panel_call_count">%1$d calls</string>
+    <string name="context_panel_turns_steps">%1$d turns · %2$d steps</string>
+    <string name="context_panel_model_time">Model time</string>
+    <string name="context_panel_errors_retries">Errors / retries</string>
+    <string name="context_panel_errors_cancelled_retries">Errors / cancelled / retries</string>
+    <string name="context_panel_compact_now_sc">Compact now manually</string>
+    <string name="context_panel_expand_detail">View details</string>
+    <string name="chat_turn_detail_toggle">Turn details</string>
+    <string name="chat_turn_detail_tool_time">Tool time</string>
+    <string name="chat_turn_detail_ttfb">Time to first token</string>
+    <string name="chat_turn_detail_tps">Output speed</string>
+    <string name="chat_meta_ttfb_short">TTFT %1$ss</string>
+    <string name="chat_meta_tps_short">%1$d tok/s</string>
+    <string name="settings_a11y_group_title">Accessibility keep-alive</string>
+    <string name="settings_a11y_status">Service status</string>
+    <string name="settings_a11y_state_connected">Connected — phone control is available</string>
+    <string name="settings_a11y_state_listed_only">Enabled in settings, but not connected. Tap to re-enable</string>
+    <string name="settings_a11y_state_off">Not enabled. Tap to open system settings</string>
+    <string name="settings_a11y_level">This device</string>
+    <string name="settings_a11y_level_hook">Managed by system module — drops are corrected automatically</string>
+    <string name="settings_a11y_level_root">Auto-recovery available — settings are rewritten when dropped</string>
+    <string name="settings_a11y_level_observe">Detect only — you will be notified, but must re-enable manually</string>
+    <string name="settings_a11y_keep_title">Keep accessibility on</string>
+    <string name="settings_a11y_keep_desc_hook">Handled by the system module; no need to enable here</string>
+    <string name="settings_a11y_keep_desc_root">Rewrites the setting on drop. Only restores this app; other accessibility services are left alone</string>
+    <string name="settings_a11y_keep_desc_observe">No root on this device, so automatic recovery is unavailable</string>
+    <string name="settings_a11y_disabled_count">Turned off by system</string>
+    <string name="settings_a11y_disabled_count_desc">%1$d times so far. A fast-growing count means the ROM keeps disabling it</string>
+    <string name="settings_a11y_hint_hook">The system module maintains this in the background. If it still fails, re-enable it in system settings.</string>
+    <string name="settings_a11y_hint_no_root">Automatic recovery needs root (writes the setting via su). Without root you are notified immediately — tap the status row to open settings.</string>
+    <string name="settings_permission_health">Permission health</string>
+    <string name="settings_permission_health_summary">%1$d of %2$d ready</string>
+    <string name="settings_permission_health_group">Permissions &amp; status</string>
+    <string name="settings_permission_storage_granted_hint">Storage access is granted. To revoke: Settings → Apps → AiMax → Permissions</string>
+    <string name="settings_permission_health_hint">This page only reports status. Tap any item to open it in system settings. Items marked "Attention" look enabled but the feature does not actually work.</string>
+    <string name="settings_perm_state_ready">Ready</string>
+    <string name="settings_perm_state_attention">Attention</string>
+    <string name="settings_perm_state_missing">Not granted</string>
+    <string name="settings_a11y_service_row">Accessibility service</string>
+    <string name="settings_a11y_state_enabled">Enabled</string>
+    <string name="settings_a11y_state_disabled">Not connected</string>
+    <!-- 插件安装进度（与中文 zh 同步新增） -->
+    <string name="plugins_probing">Detecting download route…</string>
+    <string name="plugins_downloading">Downloading plugin…</string>
+    <string name="plugins_downloading_percent">Downloading %1$d%%…</string>
+    <string name="plugins_verifying">Verifying plugin…</string>
+    <string name="plugins_installing">Installing…</string>
 </resources>

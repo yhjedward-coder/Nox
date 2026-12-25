@@ -30,6 +30,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -178,6 +179,14 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var agreementRepository: com.nox.feature.agreement.data.AgreementRepository
 
+    /**
+     * 防误触状态：激活时要禁掉左右抽屉的边缘滑出手势。
+     * 遮罩本身只能拦触摸，抽屉手势由 ModalNavigationDrawer 在更外层消费，
+     * 不在这里禁用的话，从屏幕左缘往右划仍会把侧边栏拉出来（防误触形同虚设）。
+     */
+    @Inject
+    lateinit var touchLockManager: com.nox.feature.agent.data.touchlock.TouchLockManager
+
     @Inject
     lateinit var browserManager: com.nox.feature.agent.domain.tool.browser.BrowserManager
 
@@ -272,6 +281,11 @@ class MainActivity : ComponentActivity() {
             }
             val view = LocalView.current
             val touchLockActive by touchLockActiveFlow.collectAsStateWithLifecycle()
+
+            // 解锁时长：沿用 TouchLockManager 的持久化设置（用户可在设置页调 0.1~5 秒）。
+            // 上游默认固定 3 秒，这里覆盖成用户的值，避免设置项变成假控件。
+            val touchLockHoldMs by touchLockManager.holdMillisFlow
+                .collectAsStateWithLifecycle(initialValue = 1_000L)
             SideEffect {
                 val controller = WindowCompat.getInsetsController(window, view)
                 // 锁屏时状态栏必须用浅色图标，否则在纯黑遮罩上看不见
@@ -349,8 +363,15 @@ class MainActivity : ComponentActivity() {
                         BetaWatermark()
                         // 防误触遮罩盖在最上面：纯黑全屏、吞掉全部触摸，长按才能退出
                         if (touchLockActive) {
+                            // 解锁时长取用户设置（0.1~5 秒，默认 1 秒）。
+                            //
+                            // 上游 TouchLockOverlay 的默认值是固定 3 秒，
+                            // 而我们在早期实现里做了可调时长并保留了设置项；
+                            // 这里把用户选择传进去，而不是退回固定值——
+                            // 否则设置页那个滑杆会变成一个不生效的假控件。
                             com.nox.core.ui.TouchLockOverlay(
-                                onUnlock = { touchLockActiveFlow.value = false }
+                                onUnlock = { touchLockActiveFlow.value = false },
+                                holdDurationMs = touchLockHoldMs,
                             )
                         }
                     }
@@ -465,6 +486,10 @@ fun AppNavigation(
         AIEditorApp.currentRoute = currentRoute
     }
 
+    // 防误触被打开时，若抽屉已经是展开的，主动收起：
+    // 否则遮罩盖不住已展开的侧栏（遮罩在抽屉内容层），锁屏形态不完整。
+    // 注：必须写在 rightDrawerState 声明之后，否则引用不到。
+
     // Activity 级别的 ViewModel——Drawer 和 AIChatPanel 共享同一个实例。
     val agentViewModel: AIAgentViewModel = hiltViewModel()
     val settingsViewModel: SettingsViewModel = hiltViewModel()
@@ -488,6 +513,22 @@ fun AppNavigation(
     }
     val drawerPluginEntries = remember(pluginSlotEntries) {
         pluginSlotEntries.filter { it.slot == com.nox.feature.plugin.domain.PluginUiSlots.DRAWER_FOOTER }
+    }
+    // 抽屉只展示用户勾选的插件入口：隐藏集合保存在 DataStore，默认空集（全显示）。
+    // AppNavigation 是独立 Composable，拿不到 Activity 的 @Inject 字段，走 EntryPoint。
+    val pluginDrawerAppContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val pluginDrawerActivityContext = androidx.compose.ui.platform.LocalContext.current
+    val pluginDrawerDeps = remember(pluginDrawerAppContext) {
+        dagger.hilt.android.EntryPointAccessors
+            .fromApplication(
+                pluginDrawerAppContext,
+                com.nox.PluginDrawerEntryPoint::class.java
+            )
+    }
+    val hiddenDrawerPluginKeys by pluginDrawerDeps.pluginDrawerVisibilityRepository()
+        .hiddenKeysFlow.collectAsState(initial = emptySet())
+    val visibleDrawerPluginEntries = remember(drawerPluginEntries, hiddenDrawerPluginKeys) {
+        drawerPluginEntries.filter { it.key !in hiddenDrawerPluginKeys }
     }
     val headerPluginEntries = remember(pluginSlotEntries) {
         pluginSlotEntries.filter { it.slot == com.nox.feature.plugin.domain.PluginUiSlots.CHAT_HEADER_MENU }
@@ -551,6 +592,56 @@ fun AppNavigation(
         }
     val rightDrawerState = com.nox.core.ui.rememberEndDrawerState()
 
+    // 防误触被打开时，若抽屉已经是展开的，主动收起：
+    // 否则遮罩盖不住已展开的侧栏（遮罩在抽屉内容层），锁屏形态不完整。
+    LaunchedEffect(touchLockActive) {
+        if (touchLockActive) {
+            if (drawerState.isOpen) drawerState.close()
+            if (rightDrawerState.isOpen) rightDrawerState.close()
+        }
+    }
+
+    /**
+     * 导出插件安装包，[share] 为 true 时直接拉起系统分享。
+     *
+     * 只打 `installed/<id>`，不含 `data/<id>` 里的用户数据，所以导出的包可以安全地发给别人。
+     * 返回非 null 表示需要提示用户（错误信息）。
+     */
+    val exportPluginPackage: suspend (String, Boolean) -> String? = { pluginId, share ->
+        val ctx = pluginDrawerAppContext
+        val activityCtx = pluginDrawerActivityContext
+        val zip = withContext(Dispatchers.IO) {
+            runCatching {
+                val plugin = installedPluginsForSlots.firstOrNull { it.id == pluginId }
+                    ?: run {
+                        android.util.Log.w("PluginShare", "export: plugin not found id=$pluginId")
+                        return@runCatching null
+                    }
+                val version = plugin.manifest?.version?.toString() ?: plugin.record.version
+                pluginDrawerDeps.pluginPackageExporter().export(
+                    pluginId,
+                    version,
+                    pluginDrawerDeps.pluginManager().installDirFor(pluginId)
+                )
+            }.onFailure {
+                android.util.Log.w("PluginShare", "export failed id=$pluginId", it)
+            }.getOrNull()
+        }
+        if (zip == null) {
+            ctx.getString(R.string.plugins_export_failed)
+        } else if (!share) {
+            null
+        } else {
+            // 不再走系统分享。实测同一个 zip 用系统文件管理器分享给微信
+            // 同样失败，而微信自己的「聊天 → + → 文件」能发——微信的
+            // ShareImgUI 不处理 zip，这是对方行为，改我方 Intent 无效。
+            val saved = runCatching { pluginDrawerDeps.pluginPackageExporter().publishToDefault(zip) }
+                .getOrNull()
+            if (saved == null) ctx.getString(R.string.plugins_export_failed)
+            else ctx.getString(R.string.plugins_exported_for_wechat, saved.absolutePath)
+        }
+    }
+
     // 从工具详情页返回时，若入口是右侧抽屉，要把抽屉重新弹出来——
     // 否则看完一个工具就退回聊天页，还得再滑一次抽屉。
     var reopenRightDrawerOnDetailBack by remember { mutableStateOf(false) }
@@ -608,6 +699,12 @@ fun AppNavigation(
             rightDrawerState.isOpen -> scope.launch { rightDrawerState.close() }
             drawerState.isOpen -> scope.launch { drawerState.close() }
         }
+    }
+
+    // 防误触期间吞掉返回键：否则侧滑返回 / 实体返回会直接退出 App，
+    // 同样属于「防误触盖不住的路径」。优先级要高于其他返回处理，故放在前面。
+    BackHandler(enabled = touchLockActive) {
+        // 不做事，只负责拦截
     }
 
     // 侧边栏需要的数据。
@@ -855,7 +952,7 @@ fun AppNavigation(
             onExport = { session ->
                 pendingExportSessionId = session.id
                 val safeTitle = session.title.replace(Regex("[^\\w\\u4e00-\\u9fa5\\-]"), "_")
-                sessionExportLauncher.launch("nox-session-$safeTitle-${System.currentTimeMillis()}.tar.gz")
+                sessionExportLauncher.launch("aimax-session-$safeTitle-${System.currentTimeMillis()}.tar.gz")
             },
             onNavigateToBrowser = {
                 openWorkbench(WorkbenchPaneKind.BROWSER)
@@ -865,11 +962,35 @@ fun AppNavigation(
                 navController.navigate("settings")
                 if (!permanentDrawer) scope.launch { drawerState.snapTo(DrawerValue.Closed) }
             },
-            pluginEntries = drawerPluginEntries,
+            onNavigateToPlugins = {
+                navController.navigate("settings?section=plugins&from=chat")
+                if (!permanentDrawer) scope.launch { drawerState.snapTo(DrawerValue.Closed) }
+            },
+            pluginEntries = visibleDrawerPluginEntries,
             filePluginEntries = fileTreePluginEntries,
             sessionPluginEntries = sessionPluginEntries,
             pluginLanguageTag = pluginLanguageTagForSlots,
             onPluginEntry = { entry -> runPluginEntry(entry, com.nox.feature.plugin.presentation.PluginEntryContext()) },
+            onExportPluginPackage = { entry ->
+                scope.launch {
+                    val msg = exportPluginPackage(entry.pluginId, false)
+                    if (msg != null) pluginActionMessage = msg
+                }
+            },
+            onSharePluginPackage = { entry ->
+                scope.launch {
+                    val msg = exportPluginPackage(entry.pluginId, true)
+                    if (msg != null) pluginActionMessage = msg
+                }
+            },
+            onHidePluginEntry = { entry ->
+                scope.launch {
+                    pluginDrawerDeps.pluginDrawerVisibilityRepository()
+                        .setVisible(entry.key, false)
+                }
+            },
+            morePluginsRowVisible = com.nox.feature.plugin.presentation.MORE_PLUGINS_ROW_KEY !in
+                hiddenDrawerPluginKeys,
             onSessionPluginEntry = { session, entry ->
                 runPluginEntry(
                     entry,
@@ -1342,7 +1463,9 @@ fun AppNavigation(
         ModalNavigationDrawer(
             drawerState = drawerState,
             // 仅在聊天页启用手势滑出；其他页面禁止（但已打开时始终可关闭）。
-            gesturesEnabled = currentRoute == "chat" || drawerState.isOpen,
+            // 防误触激活时同样禁止：遮罩拦不住抽屉的边缘滑出手势，
+            // 否则从左缘往右划会把侧栏拉出来，防误触失去意义。
+            gesturesEnabled = (currentRoute == "chat" || drawerState.isOpen) && !touchLockActive,
             drawerContent = {
                 ModalDrawerSheet(
                     drawerShape = RectangleShape,
@@ -1358,7 +1481,8 @@ fun AppNavigation(
             // 反过来包会让右滑手势永远收不到事件。
             com.nox.core.ui.EndModalDrawer(
                 state = rightDrawerState,
-                gesturesEnabled = currentRoute == "chat",
+                // 右侧抽屉同理：防误触期间连滑出手势一起禁掉。
+                gesturesEnabled = currentRoute == "chat" && !touchLockActive,
                 drawerWidth = drawerWidth(),
                 drawerContent = { rightDrawerSheet() }
             ) {
@@ -1580,4 +1704,16 @@ interface BrowserUserAgentEntryPoint {
     fun browserManager(): com.nox.feature.agent.domain.tool.browser.BrowserManager
 
     fun builtInBrowserLauncher(): com.nox.feature.browser.domain.BuiltInBrowserLauncher
+}
+
+/** 抽屉插件区的可见性与插件包导出所需的单例。 */
+@dagger.hilt.EntryPoint
+@dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
+interface PluginDrawerEntryPoint {
+    fun pluginDrawerVisibilityRepository():
+        com.nox.feature.settings.data.repository.PluginDrawerVisibilityRepository
+
+    fun pluginPackageExporter(): com.nox.feature.plugin.data.PluginPackageExporter
+
+    fun pluginManager(): com.nox.feature.plugin.domain.PluginManager
 }

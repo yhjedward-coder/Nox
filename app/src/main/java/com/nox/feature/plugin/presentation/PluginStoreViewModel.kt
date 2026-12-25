@@ -2,6 +2,8 @@ package com.nox.feature.plugin.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import com.nox.core.util.FileLogger
 import com.nox.feature.plugin.data.index.NoMatchingReleaseException
 import com.nox.feature.plugin.data.index.PluginIndexClient
@@ -77,13 +79,18 @@ data class PluginStoreUiState(
     val error: PluginStoreError? = null,
     val installingPluginId: String? = null,
     val installStage: PluginInstallStage = PluginInstallStage.IDLE,
-    /** 下载进度 0..1；null 表示总大小未知或不在下载阶段。 */
+    /** 下载进度 0f..1f；null 表示总大小未知，UI 退回不确定进度条。 */
     val installProgress: Float? = null,
-    val preview: PluginStorePreview? = null
+    val preview: PluginStorePreview? = null,
+    /** 正在导出（下载）安装包的插件 id，用于按钮转圈。 */
+    val exportingPluginId: String? = null,
+    /** 导出完成后的分享文件；UI 消费后置空。 */
+    val exportedPath: String? = null
 )
 
 @HiltViewModel
 class PluginStoreViewModel @Inject constructor(
+    @param:ApplicationContext private val context: android.content.Context,
     private val client: PluginIndexClient,
     private val sourceRepository: PluginIndexSourceRepository,
     private val manager: PluginManager
@@ -202,7 +209,18 @@ class PluginStoreViewModel @Inject constructor(
     }
 
     fun install(item: PluginStoreItem) {
-        if (!item.compatible) return
+        // 静默 return 会让用户以为「点了没反应」，这里给出可见的错误。
+        if (!item.compatible) {
+            _state.update {
+                it.copy(
+                    error = PluginStoreError(
+                        code = PluginStoreErrorCode.NO_COMPATIBLE_RELEASE,
+                        pluginId = item.plugin.id
+                    )
+                )
+            }
+            return
+        }
         if (_state.value.installingPluginId != null) return
         _state.update {
             it.copy(
@@ -216,17 +234,15 @@ class PluginStoreViewModel @Inject constructor(
                 val asset = client.resolveRelease(item.plugin)
                 // 先把候选线路测出来，界面上能看到「正在检测线路」这一段。
                 val candidates = client.rankCandidates(asset)
-                _state.update { it.copy(installStage = PluginInstallStage.DOWNLOADING) }
-                val packageFile = client.download(asset, candidates) { downloaded, total ->
-                    val ratio = if (total > 0) (downloaded.toFloat() / total).coerceIn(0f, 1f) else null
+                _state.update { it.copy(installStage = PluginInstallStage.DOWNLOADING, installProgress = null) }
+                val packageFile = client.download(asset, candidates) { read, total ->
+                    // total <= 0 表示分块响应没给长度，保持 null 让 UI 转圈。
+                    val ratio = if (total > 0) (read.toFloat() / total).coerceIn(0f, 1f) else null
                     _state.update { it.copy(installProgress = ratio) }
                 }
+                // 下载完到校验之间新增一个阶段，否则进度条停在 100% 不动像卡死
+                _state.update { it.copy(installStage = PluginInstallStage.VERIFYING, installProgress = null) }
                 val result = packageFile.file.inputStream().use { manager.preview(it) }
-                // 下载完到真正落地之间要解包、校验清单，这段也占时间，
-                // 进度条该从「下载中」切成「安装中」而不是停在 100%
-                _state.update {
-                    it.copy(installStage = PluginInstallStage.VERIFYING, installProgress = null)
-                }
                 when (result) {
                     is PluginPreviewResult.Ready -> {
                         val preview = result.preview
@@ -238,6 +254,14 @@ class PluginStoreViewModel @Inject constructor(
                         if (preview.manifest.id != item.plugin.id ||
                             asset.version != manifestVersion
                         ) {
+                            // 校验失败原因必须落盘：真机上只看得到「安装包校验失败」，
+                            // 不知道是 id 不符还是版本不符，也无从判断下载到的到底是什么。
+                            com.nox.core.util.FileLogger.w(
+                                TAG,
+                                "preview mismatch: expected id=${item.plugin.id} v=${asset.version}, " +
+                                    "got id=${preview.manifest.id} v=$manifestVersion, " +
+                                    "url=${asset.url}"
+                            )
                             manager.discard(preview.token)
                             _state.update {
                                 it.copy(
@@ -278,20 +302,33 @@ class PluginStoreViewModel @Inject constructor(
                             )
                         }
                     }
-                    is PluginPreviewResult.Failed -> _state.update {
-                        it.copy(
-                            installingPluginId = null,
-                            installStage = PluginInstallStage.IDLE,
-                            installProgress = null,
-                            error = PluginStoreError(
-                                code = PluginStoreErrorCode.PREVIEW_FAILED,
-                                pluginError = result.errors.firstOrNull(),
-                                pluginId = item.plugin.id
-                            )
+                    is PluginPreviewResult.Failed -> {
+                        // 校验失败必须落盘：真机上只显示「安装包校验失败」，
+                        // 无法区分是包坏了、下到了 HTML 错误页，还是清单不合规。
+                        com.nox.core.util.FileLogger.w(
+                            TAG,
+                            "preview failed: id=${item.plugin.id} url=${asset.url} " +
+                                "errors=${result.errors.map { it.toString() }}"
                         )
+                        _state.update {
+                            it.copy(
+                                installingPluginId = null,
+                                installStage = PluginInstallStage.IDLE,
+                                installProgress = null,
+                                error = PluginStoreError(
+                                    code = PluginStoreErrorCode.PREVIEW_FAILED,
+                                    pluginError = result.errors.firstOrNull(),
+                                    detail = result.errors.firstOrNull()?.let { e -> e.toString() },
+                                    pluginId = item.plugin.id
+                                )
+                            )
+                        }
                     }
                 }
             } catch (e: NoMatchingReleaseException) {
+                // 这条最常见：索引里的 version 与 Release 资产名对不上
+                // （资产名约定是 {id}_{version}.zip，上游改了命名或版本号写法就会失配）。
+                FileLogger.w(TAG, "未找到可安装版本: ${item.plugin.id} v${item.plugin.version}", e)
                 _state.update {
                     it.copy(
                         installingPluginId = null,
@@ -324,6 +361,68 @@ class PluginStoreViewModel @Inject constructor(
 
     fun consumePreview() {
         _state.update { it.copy(preview = null) }
+    }
+
+    /** 分享文件已被 UI 消费（拉起分享面板），清空避免重复触发。 */
+    fun consumeExportedPath() {
+        _state.update { it.copy(exportedPath = null) }
+    }
+
+    /**
+     * 从商店下载安装包到本地，供导出/分享。
+     *
+     * 不复用 install 的暂存管线：那条路会解包并落盘成已安装状态。这里只要原始 zip，
+     * 所以下载后直接拷到 cacheDir 并清掉临时文件。
+     */
+    fun exportPackage(item: PluginStoreItem, share: Boolean) {
+        if (!item.compatible) return
+        if (_state.value.exportingPluginId != null) return
+        _state.update { it.copy(exportingPluginId = item.plugin.id, error = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val downloaded = runCatching {
+                val asset = client.resolveRelease(item.plugin)
+                val candidates = client.rankCandidates(asset)
+                client.download(asset, candidates)
+            }.getOrNull()
+            if (downloaded == null) {
+                _state.update {
+                    it.copy(
+                        exportingPluginId = null,
+                        error = PluginStoreError(
+                            code = PluginStoreErrorCode.NETWORK,
+                            pluginId = item.plugin.id
+                        )
+                    )
+                }
+                return@launch
+            }
+            // 直接落到公共下载目录。微信/QQ 不接收 ACTION_SEND 传的 zip
+            // （实测系统文件管理器分享同样失败），所以这里不再走系统分享，
+            // 由用户从微信「聊天 → + → 文件」里自己选这个包。
+            val cached = runCatching {
+                val safeId = item.plugin.id.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                val dir = android.os.Environment.getExternalStoragePublicDirectory(
+                    android.os.Environment.DIRECTORY_DOWNLOADS
+                )
+                val target = File(File(dir, "AiMax"), "$safeId-${downloaded.asset.version}.zip")
+                target.parentFile?.mkdirs()
+                downloaded.file.copyTo(target, overwrite = true)
+                target
+            }.getOrNull()
+            // 下载的临时文件用完就删，避免 cache 里留两份。
+            runCatching { downloaded.file.delete() }
+            _state.update {
+                it.copy(
+                    exportingPluginId = null,
+                    exportedPath = cached?.absolutePath,
+                    error = if (cached == null) {
+                        PluginStoreError(PluginStoreErrorCode.NETWORK, pluginId = item.plugin.id)
+                    } else {
+                        it.error
+                    }
+                )
+            }
+        }
     }
 
     private fun isNewer(candidate: String?, installed: String?): Boolean {

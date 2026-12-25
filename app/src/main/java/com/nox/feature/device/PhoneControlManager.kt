@@ -56,6 +56,9 @@ class PhoneControlManager @Inject constructor(
     /** 无障碍服务是否已开启。 */
     fun isEnabled(): Boolean = PhoneControlService.current() != null
 
+    /** 无障碍服务是否被系统关闭过（用于把错误文案区分成「被关闭」与「从没开」）。 */
+    fun wasDisabledBySystem(): Boolean = AccessibilityKeepAlive.disabledCount(appContext) > 0
+
     /** 跳转系统的无障碍设置页（各家 ROM 入口不同，ACTION_ACCESSIBILITY_SETTINGS 最通用）。 */
     fun openAccessibilitySettings() {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
@@ -449,7 +452,7 @@ class PhoneControlManager @Inject constructor(
     suspend fun setBrightness(percent: Int): PhoneActionResult = withContext(Dispatchers.IO) {
         if (!Settings.System.canWrite(appContext)) {
             return@withContext fail(
-                "没有修改系统设置的权限：请到「应用权限 → 修改系统设置」里允许 Nox",
+                "没有修改系统设置的权限：请到「应用权限 → 修改系统设置」里允许 AiMax",
                 "WRITE_SETTINGS_DENIED"
             )
         }
@@ -601,7 +604,7 @@ class PhoneControlManager @Inject constructor(
 
     private fun notEnabled() = PhoneActionResult(
         ok = false,
-        detail = "手机控制未开启：请到「软件权限 → 手机控制」打开 Nox 的无障碍服务",
+        detail = "手机控制未开启：请到「软件权限 → 手机控制」打开 AiMax 的无障碍服务",
         errorCode = ERROR_NOT_ENABLED
     )
 

@@ -48,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -84,6 +85,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
 import com.nox.R
@@ -426,6 +428,39 @@ internal fun buildChatItems(
     return items
 }
 
+/**
+ * 把「用户插话」与其后的后台通知条换位：让通知条排在插话气泡**上方**。
+ *
+ * 为什么要换：插话在 interjectQueuedRequest 里立即落库，通知要等下一批工具结果搭车送达，
+ * 于是时间戳上通知总比插话晚，渲染出来就成了「插话气泡 → 通知条」。
+ * 而这条通知说的就是这次插话（「用户在工作期间插入了一条消息」），
+ * 排在下面会被误读成又插了一次，放上方才能读成「先告知、再展示内容」。
+ *
+ * 只交换相邻的这一对，不重排其他消息，避免扰动轮次划分与历史顺序。
+ */
+internal fun moveInterjectionNoticeAbove(items: List<ChatRenderItem>): List<ChatRenderItem> {
+    if (items.size < 2) return items
+    val out = ArrayList<ChatRenderItem>(items.size)
+    var i = 0
+    while (i < items.size) {
+        val cur = items[i]
+        val next = items.getOrNull(i + 1)
+        if (next != null &&
+            cur.message.isUserInterjection &&
+            next.message.isBackgroundNotification
+        ) {
+            // 通知条在前，插话气泡在后。
+            out += next
+            out += cur
+            i += 2
+        } else {
+            out += cur
+            i += 1
+        }
+    }
+    return out
+}
+
 internal fun flattenChatProcesses(items: List<ChatRenderItem>): List<ChatRenderItem> = buildList {
     for (item in items) {
         if (item.turnHeader == null) {
@@ -733,6 +768,17 @@ fun AIChatPanel(
     val sessionTitle = currentSession?.title?.takeIf { it.isNotBlank() } ?: stringResource(R.string.chat_new_session_btn)
     // 点击标题重命名
     var showRenameDialog by remember { mutableStateOf(false) }
+    // 防误触：状态由 TouchLockManager 落盘，这里只做 UI 镜像与遮罩开关。
+    val touchLockContext = LocalContext.current
+    val touchLockManager = remember(touchLockContext) {
+        dagger.hilt.android.EntryPointAccessors
+            .fromApplication(touchLockContext.applicationContext, TouchLockEntryPoint::class.java)
+            .touchLockManager()
+    }
+    val touchLockActive by touchLockManager.activeFlow.collectAsStateWithLifecycle(initialValue = false)
+    val touchLockHoldMs by touchLockManager.holdMillisFlow.collectAsStateWithLifecycle(initialValue = 1000L)
+    var touchLockConfigVisible by rememberSaveable { mutableStateOf(false) }
+    val touchLockScope = rememberCoroutineScope()
     var renameText by remember(currentSession?.id) {
         mutableStateOf(currentSession?.title.orEmpty())
     }
@@ -740,6 +786,14 @@ fun AIChatPanel(
     val sessionOutputTokens = currentSession?.totalOutputTokens ?: 0
     val sessionLastInputTokens = currentSession?.lastInputTokens ?: 0
     val contextUsages by viewModel.contextUsages.collectAsStateWithLifecycle()
+    val sessionStats by viewModel.sessionStats.collectAsStateWithLifecycle()
+    val sessionCallPointsMap by viewModel.sessionCallPoints.collectAsStateWithLifecycle()
+    // 当前会话的调用时间线：轮末明细按轮时间窗切片用，换会话自动跟着切。
+    val sessionCallPoints = remember(sessionCallPointsMap, currentSessionId) {
+        sessionCallPointsMap[currentSessionId].orEmpty()
+    }
+    val compactionThresholdPercent = settingsViewModel?.compactionThresholdPercent
+        ?.collectAsStateWithLifecycle()?.value ?: 85
     val messagesReady = messagesState.loaded && messagesState.sessionId == currentSessionId
     val runningTool by viewModel.runningTool.collectAsStateWithLifecycle()
     val isCompacting by viewModel.isCompacting.collectAsStateWithLifecycle()
@@ -921,14 +975,14 @@ fun AIChatPanel(
     // 切换会话后的首版仍同步算，避免短暂显示上一个会话的内容。
     val chatItemsKey = remember(messages, toolGroupOverrideSnapshot, turnOverrideSnapshot, activeTurnKey, currentSessionId, stableTurnKeys) { Any() }
     val buildItems = {
-        flattenChatProcesses(buildChatItems(
+        moveInterjectionNoticeAbove(flattenChatProcesses(buildChatItems(
             messages = messages,
             groupOverrides = toolGroupOverrideSnapshot,
             turnOverrides = turnOverrideSnapshot,
             activeTurnKey = activeTurnKey,
             sessionId = currentSessionId,
             turnKeys = stableTurnKeys,
-        ))
+        )))
     }
     val useAsyncItems = messages.size > ASYNC_CHAT_ITEMS_THRESHOLD
     var asyncItems by remember { mutableStateOf<AsyncChatItems?>(null) }
@@ -948,9 +1002,30 @@ fun AIChatPanel(
     val taskDurations = remember(messages, isBusy) {
         computeTaskDurations(messages, lastTurnFinished = !isBusy)
     }
-    val turnUsages = remember(messages, isBusy) {
-        computeTurnUsage(messages, lastTurnFinished = !isBusy)
+    // 工具执行时间线（实测埋点）：按轮时间区间切分，替代此前的「挂钟 − 模型用时」估算。
+    val sessionToolPointsBySession by viewModel.sessionToolPoints.collectAsStateWithLifecycle()
+    val toolPoints = remember(sessionToolPointsBySession, currentSessionId) {
+        sessionToolPointsBySession[currentSessionId].orEmpty()
     }
+    val turnUsages = remember(messages, isBusy, sessionCallPoints, toolPoints) {
+        computeTurnUsage(
+            messages,
+            lastTurnFinished = !isBusy,
+            callPoints = sessionCallPoints,
+            toolMillisInRange = { start, end ->
+                toolPoints.filter { it.startedAt in start..end }.sumOf { it.durationMillis }
+            }
+        )
+    }
+    // 有轮次的消息已经落库、但调用记录还没对上（steps == 0）时，主动补一次。
+    //
+    // 这类「半就绪」状态出现在三个时刻：刚结束一轮时 insert 与消息落库的先后差、
+    // 会话刚切过来时内存缓存为空、冷启动后首次打开历史会话。
+    // 统计行在 steps == 0 时整行不渲染（见 MessageBubbles 的 statsReady），
+    // 所以这里不补就会一直空着，直到用户做别的操作碰巧触发刷新。
+    //
+    // 只认「轮末消息已存在、但对应 TurnUsage 的 steps 还是 0」这一种情况，
+    // 已经在跑的轮次（isBusy）不补，避免每帧都发请求。
     val reasoningDurations = viewModel.reasoningDurations
     // 方案 A：每轮正常收尾的最终回复（包括历史所有轮次的回复）均挂操作行（复制/更多），
     // 彻底解决依赖内存集合导致重启 App 后历史消息丢失操作按钮的 Bug。
@@ -1120,6 +1195,70 @@ fun AIChatPanel(
 
     fun removePendingAttachment(index: Int) {
         pendingAttachments = pendingAttachments.filterIndexed { i, _ -> i != index }
+    }
+
+    // 剪贴板图片监听：截图后系统会把 PNG 放进剪贴板。
+    // 只在「可能刚截完图」的时机查一次剪贴板，不轮询：
+    //   ON_RESUME  —— 从截图浮层/相册/其它应用回到本页
+    //   输入框聚焦 —— 用户点输入框准备发消息（口袋里截图后常见路径）
+    // 之前每 1.5 秒轮询一次，聊天页开着就一直在读剪贴板，
+    // Android 10+ 每次读都要跨进程请求系统服务，没必要。
+    var clipboardImageAvailable by remember { mutableStateOf(false) }
+    val clipboardHintRetryScope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                clipboardImageAvailable = clipboardHasImage(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    // 在 AiMax 内部截图时不会经历 ON_RESUME（系统截图浮层是叠加窗口，
+    // 本 Activity 一直是 resumed），只靠上面的观察器拿不到新截图。
+    // 用剪贴板变更监听补齐：监听器只在进程活着时存在，由系统回调，
+    // 不是轮询，开销可忽略。
+    DisposableEffect(Unit) {
+        val manager = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as? android.content.ClipboardManager
+        val listener = android.content.ClipboardManager.OnPrimaryClipChangedListener {
+            // Android 10+ 限制：应用不在前台焦点时 primaryClip 返回 null。
+            // 截图动作发生的瞬间本应用可能还没拿到焦点（系统截图浮层刚收起），
+            // 立即读会读到 null，所以要再补两次延迟重试。
+            clipboardImageAvailable = clipboardHasImage(context)
+            if (!clipboardImageAvailable) {
+                clipboardHintRetryScope.launch {
+                    repeat(3) {
+                        kotlinx.coroutines.delay(300)
+                        if (clipboardHasImage(context)) {
+                            clipboardImageAvailable = true
+                            return@launch
+                        }
+                    }
+                }
+            }
+        }
+        manager?.addPrimaryClipChangedListener(listener)
+        onDispose { manager?.removePrimaryClipChangedListener(listener) }
+    }
+    // 首次进入也查一次（冷启动时 ON_RESUME 可能早于监听注册）。
+    LaunchedEffect(Unit) {
+        clipboardImageAvailable = clipboardHasImage(context)
+    }
+    // 窗口重新拿到焦点时再查一次。
+    // 截图后即使应用一直是 resumed，系统截图浮层收起、焦点回到本窗口是需要时间的；
+    // 监听器回调那一刻读不到剪贴板（Android 10+ 非焦点时返回 null），
+    // 这里用窗口焦点事件兜住那条路径。
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(view) {
+        val listener = android.view.View.OnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) {
+                clipboardImageAvailable = clipboardHasImage(context)
+            }
+        }
+        view.onFocusChangeListener = listener
+        onDispose { view.onFocusChangeListener = null }
     }
 
     fun handlePickedAttachments(uris: List<Uri>, images: Boolean) {
@@ -1680,6 +1819,7 @@ fun AIChatPanel(
             onStop = { id -> viewModel.stopAgentSession(id) }
         )
     ) {
+        Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -1704,6 +1844,11 @@ fun AIChatPanel(
                 onNavigateToTerminal = onNavigateToTerminal,
                 onNavigateToGit = onNavigateToGit,
                 onNavigateToBrowser = onNavigateToBrowser,
+                onEnableTouchLock = {
+                    // 未授「修改系统设置」时仍允许开启，只是不调亮度。
+                    touchLockScope.launch { touchLockManager.enter() }
+                },
+                onConfigureTouchLock = { touchLockConfigVisible = true },
                 pluginEntries = pluginEntries,
                 pluginLanguageTag = pluginLanguageTag,
                 onPluginEntry = onPluginEntry,
@@ -1798,6 +1943,15 @@ fun AIChatPanel(
                             .nestedScroll(userScrollConnection)
                             .pointerInput(listState) {
                                 awaitEachGesture {
+                                    // 长按正文时工具栏只给「全选」的问题已查证过，与这里无关。
+                                    //
+                                    // 2026-11-29 曾把 Initial 改成 Final 试图修它，真机验证无效，
+                                    // 已回退。当前已确认的事实：
+                                    //   · 短回复（< CHUNK_SPLIT_THRESHOLD_CHARS）能正常选区、工具栏完整
+                                    //   · 长回复被拆成多条 LazyColumn item，每条各自包一个
+                                    //     SelectionContainer，选区无法跨容器延伸，工具栏退化为「全选」
+                                    //   · 跨容器选区需要自实现 Selection 状态共享，未做
+                                    // 结论：暂接受「长回复只能全选」，不要再用改事件阶段的方式修。
                                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                     pointerDown = true
                                     try {
@@ -1874,7 +2028,14 @@ fun AIChatPanel(
                                     )
                                 }
                                 when (tailKind) {
-                                    TailKind.THINKING -> ThinkingBubble(label = thinkingLabel)
+                                    // 等待首字时带上「已等多久」：实测首字中位 6.3s、
+                                    // P90 14.9s，占整轮耗时中位 84%，用户干等时无从判断
+                                    // 是在正常生成还是卡住了。只在没有可用工具名时计入
+                                    // （有工具名说明已在执行具体动作，等待解释的是它）。
+                                    TailKind.THINKING -> ThinkingBubbleWithElapsed(
+                                        label = thinkingLabel,
+                                        active = activeToolName == null
+                                    )
                                     TailKind.STREAMING -> StreamingBubble(text = typewriterRenderText, cache = markdownCache)
                                     TailKind.COMPACTING -> CompactionProgressBubble()
                                     TailKind.RETRYING -> {
@@ -2003,6 +2164,16 @@ fun AIChatPanel(
                 onFastModeChange = { viewModel.setSessionFastMode(it) },
                 pendingAttachments = pendingAttachments,
                 onRemoveAttachment = ::removePendingAttachment,
+                clipboardImageAvailable = clipboardImageAvailable,
+                onPasteClipboardImage = { uri: android.net.Uri ->
+                    handlePickedAttachments(listOf(uri), images = true)
+                    // 插入后立刻隐藏提示：图片已经在附件列表里了，
+                    // 提示条继续挂着会让用户以为没插进去，也会挡住输入框。
+                    // 剪贴板内容并没有被清空（系统不允许随意清），所以若用户
+                    // 真的又截了一张，ON_RESUME 会重新把它显示出来。
+                    clipboardImageAvailable = false
+                },
+                onDismissClipboardHint = { clipboardImageAvailable = false },
                 canUploadFiles = canUploadFiles,
                 canUploadImages = canUploadImages,
                 onUploadFile = { filePicker.launch("*/*") },
@@ -2041,17 +2212,44 @@ fun AIChatPanel(
                         settingsViewModel?.refreshProviderDashboard(it, context = context, force = true)
                     }
                 },
-                tokenEstimated = contextUsages[currentSessionId]?.estimated ?: (sessionLastInputTokens <= 0 && currentSessionId != null),
+                // 上下文用量优先取运行时事件（最新一轮刚回来的准确值）；没有事件时
+                // （冷启动、切回历史会话）回退到数据库里的会话统计，否则面板会显示 0/0。
+                tokenEstimated = contextUsages[currentSessionId]?.estimated
+                    ?: (sessionLastInputTokens <= 0 && currentSessionId != null),
+                // 必须是「当前」上下文，不能用 maxContextTokens（那是本会话历史最大值）：
+                // 用历史最大值会让面板永远停在「已达过的最高点」，与输入栏圆环的当前占用
+                // 对不上（实测圆环 42%、面板 103%），用户根本不知道哪个才代表现在。
+                contextInputTokens = contextUsages[currentSessionId]?.inputTokens
+                    ?: sessionLastInputTokens,
+                contextBudget = contextUsages[currentSessionId]?.inputBudget
+                    ?: activeModelMetadata?.let {
+                        com.nox.feature.settings.domain.model.ModelContextPolicy.effectiveInputBudget(it)
+                    }
+                    ?: 0,
+                // 标称窗口直接从模型元数据取，不反推：反推不唯一且倒错过。
+                // 元数据缺失时给 0，面板会回退到真实预算作分母。
+                contextWindow = activeModelMetadata?.contextTokens?.takeIf { it > 0 } ?: 0,
+                compactionThresholdPercent = compactionThresholdPercent,
+                onCompactionThresholdChange = { settingsViewModel?.setCompactionThresholdPercent(it) },
+                sessionStats = sessionStats[currentSessionId],
+                onRefreshSessionStats = { currentSessionId?.let { viewModel.refreshSessionStats(it) } },
+                isCompacting = isCompacting,
+                onCompactContext = { viewModel.compactCurrentSession() },
                 contextArcColor = if (contextArcColorArgb == 0) DefaultContextArcColor
                     else Color(contextArcColorArgb),
                 onSetContextArcColor = { color -> viewModel.setContextArcColor(color.toArgb()) },
                 tokenProgress = run {
-                    val contextLimit = activeModelMetadata?.let {
-                        com.nox.feature.settings.domain.model.ModelContextPolicy.effectiveInputBudget(it)
-                    } ?: 0
+                    // 圆环必须与面板用同一个分母（标称窗口），否则同一份数据会出现两个读数：
+                    // 圆环按真实预算（991.8K）算出「90% 满」，面板按标称窗口（1M）显示「103%」，
+                    // 用户不知道该信哪个。
+                    val displayWindow = activeModelMetadata?.contextTokens?.takeIf { it > 0 }
+                        ?: activeModelMetadata?.let {
+                            com.nox.feature.settings.domain.model.ModelContextPolicy.effectiveInputBudget(it)
+                        } ?: 0
                     val usage = contextUsages[currentSessionId]?.takeIf { sessionLastInputTokens > 0 || isBusy }
-                    if (contextLimit > 0) {
-                        (usage?.inputTokens ?: sessionLastInputTokens).toFloat() / contextLimit
+                    if (displayWindow > 0) {
+                        ((usage?.inputTokens ?: sessionLastInputTokens).toFloat() / displayWindow)
+                            .coerceIn(0f, 1f)
                     } else 0f
                 },
                 isScrolling = listState.isScrollInProgress,
@@ -2247,6 +2445,25 @@ fun AIChatPanel(
                 }
             )
         }
+        // 防误触遮罩盖在最上层：必须挡在 Scaffold 之上，否则底部的输入区仍能被点到。
+        if (touchLockActive) {
+            TouchLockOverlay(
+                onUnlock = { touchLockScope.launch { touchLockManager.exit() } },
+                holdMillis = touchLockHoldMs
+            )
+        }
+        // 长按「防误触」弹出的解锁时长选择。
+        if (touchLockConfigVisible) {
+            TouchLockHoldPicker(
+                current = touchLockHoldMs,
+                onDismiss = { touchLockConfigVisible = false },
+                onPick = { ms ->
+                    touchLockConfigVisible = false
+                    touchLockScope.launch { touchLockManager.setHoldMillis(ms) }
+                }
+            )
+        }
+        }
     }
 }
 
@@ -2334,3 +2551,10 @@ private fun ScrollToBottomButton(
     }
 }
 
+
+/** 防误触管理器：Composable 里拿单例，避免沿 AIChatPanel 的调用链逐层传参。 */
+@dagger.hilt.EntryPoint
+@dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
+interface TouchLockEntryPoint {
+    fun touchLockManager(): com.nox.feature.agent.data.touchlock.TouchLockManager
+}

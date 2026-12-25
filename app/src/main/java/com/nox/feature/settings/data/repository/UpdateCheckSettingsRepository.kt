@@ -50,12 +50,31 @@ class UpdateCheckSettingsRepository @Inject constructor(
             prefs.edit().putString(KEY_DOWNLOAD_MIRROR, value.trim()).apply()
         }
 
-    /** 今天是否已检测过（按记录日期判断）。 */
+    /**
+     * 今天是否已检测过（按记录日期判断）。
+     *
+     * 2026-11-29 起自动检查已改成「每次打开都查」，不再用它做拦截；
+     * 保留仅供调试与「今天是否已经问过 AI」这类旁路判断使用。
+     */
     fun hasCheckedToday(): Boolean = prefs.getString(KEY_LAST_CHECKED, null) == today()
 
-    /** 记录今天已检测。 */
+    /** 记录今天已检测（旁路记录，不再参与拦截逻辑）。 */
     fun markCheckedToday() {
         prefs.edit().putString(KEY_LAST_CHECKED, today()).apply()
+    }
+
+    /**
+     * 已经主动弹窗提醒过的版本标记（`tag#versionCode`）。
+     *
+     * 用途：自动检查改成「每次打开都查」后，避免同一个新版本被反复弹窗。
+     * 带 versionCode 是因为同版本号可以重发（只改内容不升版本号），
+     * 只看 tag 会把修复版也当成「已提醒过」而漏掉。
+     */
+    fun getPromptedMarker(): String? = prefs.getString(KEY_PROMPTED_MARKER, null)
+
+    /** 记录已弹窗提醒过的版本，之后不再自动弹。 */
+    fun markPrompted(marker: String) {
+        prefs.edit().putString(KEY_PROMPTED_MARKER, marker).apply()
     }
 
     /**
@@ -71,9 +90,13 @@ class UpdateCheckSettingsRepository @Inject constructor(
             obj.put("channel", channel.name.lowercase())
             obj.put("lastCheckedAt", java.time.LocalDateTime.now().toString())
             when (result) {
-                is UpdateCheckResult.UpToDate -> obj.put("hasUpdate", false)
+                is UpdateCheckResult.UpToDate -> {
+                    obj.put("hasUpdate", false)
+                    obj.put("checkedOk", true)
+                }
                 is UpdateCheckResult.NewVersion -> {
                     obj.put("hasUpdate", true)
+                    obj.put("checkedOk", true)
                     obj.put("latestVersion", result.info.latestTag)
                     val updates = org.json.JSONArray()
                     result.info.updates.forEach { u ->
@@ -87,7 +110,10 @@ class UpdateCheckSettingsRepository @Inject constructor(
                     obj.put("updates", updates)
                 }
                 is UpdateCheckResult.Error -> {
+                    // 失败也带上 hasUpdate:false，但额外给 error 与 checkedOk:false——
+                    // 只写 hasUpdate:false 会让 AI（和排查的人）把「没问到」误读成「确实没新版」。
                     obj.put("hasUpdate", false)
+                    obj.put("checkedOk", false)
                     obj.put("error", result.message)
                 }
             }
@@ -102,6 +128,9 @@ class UpdateCheckSettingsRepository @Inject constructor(
         const val KEY_CHANNEL = "update_channel"
         const val KEY_LAST_CHECKED = "last_checked_date"
         const val KEY_DOWNLOAD_MIRROR = "download_mirror"
+
+        /** 已弹窗提醒过的版本标记（`tag#versionCode`），避免同一新版本反复弹窗。 */
+        const val KEY_PROMPTED_MARKER = "prompted_version_marker"
     }
 }
 

@@ -1,8 +1,13 @@
 package com.nox.feature.settings.presentation.component
 
+// ui-tokens-exempt: 存量文件，字号尚未迁移到 PanelTokens（1 处）。
+// 迁移时按界面的信息密度选择令牌档位，不要机械替换成最小值；
+// 迁移完成前本文件不参与 UI 门禁检查。
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -153,7 +158,10 @@ internal fun SettingsGroupHeader(
     text: String,
     count: Int? = null,
     collapsed: Boolean = false,
-    onClick: (() -> Unit)? = null
+    onClick: (() -> Unit)? = null,
+    /* 本项目增强：抽屉里的插件标题需要与上方会话列表拉开距离时单独传值。
+       上游默认固定 20dp，这里开放参数，不传时行为一致。 */
+    topPadding: androidx.compose.ui.unit.Dp = 20.dp
 ) {
     Row(
         modifier = Modifier
@@ -169,7 +177,7 @@ internal fun SettingsGroupHeader(
                     Modifier
                 }
             )
-            .padding(start = 0.dp, top = 20.dp, bottom = 8.dp),
+            .padding(start = 0.dp, top = topPadding, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -274,11 +282,29 @@ internal fun SettingsRow(
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
     iconTint: Color? = null,
-    iconBackground: Boolean = false
+    iconBackground: Boolean = false,
+    /**
+     * 长按回调。传了就用 combinedClickable 接管点击与长按，忽略 [onClick]。
+     *
+     * 为什么不能从外部传 modifier = Modifier.combinedClickable(...)：
+     * 抽屉外层包了 CompactTypography(0.9f)，它改了 LocalDensity；在密度变化
+     * 的上下文里从外部叠 combinedClickable，长按判定拿不到稳定坐标，表现为
+     * 「按多久都不弹菜单」。在 Row 自身挂载则不受影响。
+     */
+    onLongClick: (() -> Unit)? = null
 ) {
     val baseModifier = modifier
         .fillMaxWidth()
-        .let { if (onClick != null && enabled) it.clickable { onClick() } else it }
+        .let {
+            when {
+                onLongClick != null -> it.combinedClickable(
+                    onClick = { if (enabled && onClick != null) onClick() },
+                    onLongClick = { if (enabled) onLongClick() }
+                )
+                onClick != null && enabled -> it.clickable { onClick() }
+                else -> it
+            }
+        }
         .padding(horizontal = Spacing.lg, vertical = if (iconBackground) 10.dp else 14.dp)
     Row(
         modifier = baseModifier.alpha(if (enabled) 1f else 0.5f),

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# All repository checks are run on the exact commit candidate, once, through one entry point.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+required=(scripts/run_quality_gate.py scripts/check_gate_contract.py scripts/snapshot_tree.py)
+for file in "${required[@]}"; do
+  [[ -f "$file" ]] || { echo "[FAIL] required gate file missing: $file" >&2; exit 1; }
+done
+
+# Commit uses the Git index; reject partial staging rather than checking a different mixture
+# of staged and unstaged bytes. This removes the historical HEAD/worktree/index ambiguity.
+if ! git diff --quiet; then
+  echo "[FAIL] unstaged tracked changes exist; stage or discard them before commit." >&2
+  git diff --stat >&2
+  exit 1
+fi
+untracked=$(git ls-files --others --exclude-standard)
+if [[ -n "$untracked" ]]; then
+  echo "[FAIL] untracked files exist; add or remove them before commit." >&2
+  printf '%s\n' "$untracked" >&2
+  exit 1
+fi
+candidate_tree=$(python3 scripts/snapshot_tree.py --index)
+python3 scripts/run_quality_gate.py --tree "$candidate_tree"

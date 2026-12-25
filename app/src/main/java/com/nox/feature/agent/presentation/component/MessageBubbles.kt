@@ -44,11 +44,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.Image as ComposeImage
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -57,16 +62,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nox.R
 import com.nox.core.theme.Brand
+import com.nox.core.theme.Radius
 import com.nox.core.theme.Spacing
+import com.nox.core.theme.PanelTokens
+import com.nox.core.ui.PanelSection
+import com.nox.core.ui.PanelValueRow
 import com.nox.core.theme.semanticColors
+import com.nox.core.ui.AnchorPopup
 import com.nox.feature.plugin.dsl.resolve
 import com.nox.core.ui.ChevronRotationStyle
 import com.nox.core.ui.ContentWidth
 import com.nox.core.ui.ExpandableChevronIcon
+import com.nox.feature.agent.data.local.dao.SessionCallPoint
 import com.nox.feature.agent.presentation.AgentUIMessage
 import com.nox.feature.agent.presentation.hasVisibleContent
 import com.nox.feature.agent.presentation.MessageRole
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Activity
 import compose.icons.feathericons.Check
 import compose.icons.feathericons.ChevronDown
 import compose.icons.feathericons.ChevronRight
@@ -79,6 +91,7 @@ import compose.icons.feathericons.RotateCcw
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import java.util.Locale
 
 /** 工具卡片入场时长（ms）与上浮起点：略微下移再淡入到位，只走 draw 层不影响布局。 */
 private const val MESSAGE_ENTRY_ANIM_MS = 260
@@ -98,7 +111,106 @@ private data class AgentTurn(
 internal data class TurnUsage(
     val inputTokens: Int = 0,
     val outputTokens: Int = 0,
-    val cachedInputTokens: Int = 0
+    val cachedInputTokens: Int = 0,
+    /**
+     * 本轮步数（轮内 LLM 调用次数）；0 表示没有调用记录可对齐。
+     *
+     * 这个字段同时是「统计是否就绪」的判据：
+     * - `steps > 0`：token、首 token、输出速度全部来自 llm_call_records 同一时间窗，口径一致；
+     * - `steps == 0`：调用记录还没对上（刚结束、会话刚切过来、历史数据无记录），
+     *   此时 token 走消息表兜底，但 TTFT/速度没有兜底列，三者不同源。
+     *
+     * 所以 `steps == 0` 时**整行统计都不渲染**，避免出现
+     * 「右边两项凭空消失又出现」的闪动，也避免半截数字被当成完整结果。
+     */
+    val steps: Int = 0,
+    /** 模型用时（ms）：本轮所有调用 duration 求和。 */
+    val modelMillis: Long = 0,
+    /** 首 token 平均（ms）：本轮有 TTFT 样本的调用求均值。 */
+    val avgTtfbMillis: Double? = null,
+    /** 本轮所有调用的 TTFT 之和（ms）：算输出速度时要从总耗时里扣掉。 */
+    val totalTtfbMillis: Long = 0L,
+    /**
+     * 本轮工具执行耗时合计（ms），来自工具执行埋点的实测值。
+     *
+     * 不用「挂钟 − 模型用时」：那个差值把用户思考、切走 App、后台挂起的时间
+     * 全算进了工具耗时，会明显虚高。也不用「相邻调用空档」：空档混着网络往返
+     * 与授权等待。只有工具自身执行起止的差值才是真实耗时。
+     */
+    val toolMillis: Long = 0L,
+    /**
+     * 输出速度分子/分母的直接来源（仅当轮末消息自带耗时与输出量时才有值）。
+     *
+     * 为什么不复用上面的 [outputTokens] 与 [modelMillis]：那两个是**整轮合计**
+     * （多步求和），而消息自带的耗时是**最后一次调用**的，两者相除会算出虚高速度。
+     * 有值时优先用它，没有时按原逻辑用整轮聚合值反推。
+     */
+    val outputTokensForTps: Int? = null,
+    val genMillisForTps: Long? = null
+) {
+    /** 输出速度（tok/s）：优先用轮末消息自带的单次数据，否则用整轮聚合反推。 */
+    val outputTps: Double?
+        get() {
+            // 路径一：消息自带单次输出量与生成耗时（扣掉等首 token 的时间）。
+            val directOut = outputTokensForTps
+            val directGen = genMillisForTps
+            if (directOut != null && directGen != null && directOut > 0 && directGen > 0) {
+                return directOut / (directGen / 1000.0)
+            }
+            // 路径二：退回整轮聚合。
+            if (outputTokens <= 0 || modelMillis <= 0) return null
+            // 生成耗时必须扣掉每轮的「等首 token」时间：总耗时里包含 TTFT，
+            // 不扣的话等待时间被当成生成时间，速度会偏低一个量级（实测 23 vs 真实 ~152）。
+            val genMillis = (modelMillis - totalTtfbMillis).coerceAtLeast(1L)
+            return outputTokens / (genMillis / 1000.0)
+        }
+}
+
+/**
+ * 将轮次的调用记录切片聚合为 [TurnUsage] 的明细部分。
+ *
+ * 按「轮起点 → 轮末落库时刻」的时间窗取调用点：llm_call_records 的 createdAt 是请求发出时刻，
+ * 落在该窗口内的一定属于本轮（上一轮已在用户消息落库前收工，下一轮尚未开始）。
+ * 比按消息 id 关联可靠：一次调用可能对应多条消息，也可能因流式取消不落消息。
+ */
+internal fun aggregateTurnCallPoints(
+    points: List<SessionCallPoint>,
+    startMillis: Long,
+    endMillis: Long
+): TurnCallAggregate {
+    val window = points.filter { it.createdAt in startMillis..endMillis }
+    if (window.isEmpty()) return TurnCallAggregate(0, 0L, null, 0L)
+    val modelMillis = window.sumOf { (it.durationMillis ?: 0).toLong() }
+    val ttfbSamples = window.mapNotNull { it.ttfbMillis }.filter { it > 0 }
+    val avgTtfb = if (ttfbSamples.isEmpty()) null else ttfbSamples.average()
+    // TTFT 总和：算输出速度时要从模型耗时里扣掉，否则等待时间被当成生成时间。
+    val totalTtfb = ttfbSamples.sumOf { it.toLong() }
+    return TurnCallAggregate(
+        steps = window.size,
+        modelMillis = modelMillis,
+        avgTtfbMillis = avgTtfb,
+        totalTtfbMillis = totalTtfb,
+        inputTokens = window.sumOf { it.inputTokens.toLong() },
+        outputTokens = window.sumOf { it.outputTokens.toLong() },
+        cachedInputTokens = window.sumOf { it.cachedInputTokens.toLong() }
+    )
+}
+
+/**
+ * [aggregateTurnCallPoints] 的聚合结果；用具名字段而不是 Triple，避免同型数值搞混。
+ *
+ * token 三项与 [steps] 同源（都来自 llm_call_records 的同一时间窗）：
+ * 此前 inputTokens 取自消息表、steps 取自调用记录表，两套数据源拼在一张卡里，
+ * 会出现「单步平均输入超过会话最大单次输入」这种数学上不可能的组合。
+ */
+internal data class TurnCallAggregate(
+    val steps: Int,
+    val modelMillis: Long,
+    val avgTtfbMillis: Double?,
+    val totalTtfbMillis: Long,
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val cachedInputTokens: Long = 0L
 )
 
 /**
@@ -164,12 +276,54 @@ internal fun computeTaskDurations(
  */
 internal fun computeTurnUsage(
     messages: List<AgentUIMessage>,
-    lastTurnFinished: Boolean
+    lastTurnFinished: Boolean,
+    callPoints: List<SessionCallPoint> = emptyList(),
+    /**
+     * 本轮时间区间内的工具执行实测耗时（ms）。由调用方按会话查埋点表后按轮切分传入。
+     * 不传时（如预览/测试）为 0，面板该行不显示，不会退化成「挂钟 − 模型用时」的估算值。
+     */
+    toolMillisInRange: (startMillis: Long, endMillis: Long) -> Long = { _, _ -> 0L }
 ): Map<String, TurnUsage> = splitTurns(messages, lastTurnFinished).associate { turn ->
+    val agg = aggregateTurnCallPoints(
+        callPoints,
+        turn.startMillis,
+        turn.endMessage.timestamp
+    )
+    // 消息自带的「首 token / 总耗时」：新版落库的消息会把这两个值与 token 一起写入
+    // agent_messages，因此不依赖 llm_call_records 是否已经 insert。
+    //
+    // 取值优先级：
+    //   1. 消息自带（steps 还没对上也能显示，左右两半同时出现）；
+    //   2. 退回调用记录聚合（老消息没有这两列，只能靠 llm_call_records）。
+    //
+    // 只认轮末那条助手消息：与 token 合计的挂载点一致，避免把中间步骤的值当成整轮。
+    val messageTtfb = turn.endMessage.ttfbMillis?.takeIf { it > 0 }
+    val messageDuration = turn.endMessage.durationMillis?.takeIf { it > 0 }
+    val ttfbFromMessage = messageTtfb != null && messageDuration != null
+    // 输出速度只在该轮末消息自身带着耗时与输出量时才算：用整轮聚合的 outputTokens
+    // 除以单次调用的生成时间会算出虚高的值，宁可留空也不给错数。
+    val tpsFromMessage = ttfbFromMessage && turn.endMessage.outputTokens > 0
+    val messageGenMillis = if (tpsFromMessage) {
+        (messageDuration!! - messageTtfb!!).coerceAtLeast(1L)
+    } else 0L
+
     turn.endMessage.id to TurnUsage(
-        inputTokens = turn.assistantMessages.sumOf { it.inputTokens },
-        outputTokens = turn.assistantMessages.sumOf { it.outputTokens },
-        cachedInputTokens = turn.assistantMessages.sumOf { it.cachedInputTokens }
+        // 与 steps / modelMillis 同源（llm_call_records 同一时间窗），
+        // 不再用消息表的 sumOf：两套数据源拼一起会得出「单步输入超过会话上限」的矛盾值。
+        // 窗口内没有调用记录时（历史数据、无记录会话）退回消息表，至少不留空。
+        inputTokens = if (agg.steps > 0) agg.inputTokens.toInt()
+        else turn.assistantMessages.sumOf { it.inputTokens },
+        outputTokens = if (agg.steps > 0) agg.outputTokens.toInt()
+        else turn.assistantMessages.sumOf { it.outputTokens },
+        cachedInputTokens = if (agg.steps > 0) agg.cachedInputTokens.toInt()
+        else turn.assistantMessages.sumOf { it.cachedInputTokens },
+        steps = agg.steps,
+        modelMillis = if (ttfbFromMessage) messageDuration!! else agg.modelMillis,
+        avgTtfbMillis = messageTtfb?.toDouble() ?: agg.avgTtfbMillis,
+        totalTtfbMillis = messageTtfb ?: agg.totalTtfbMillis,
+        outputTokensForTps = if (tpsFromMessage) turn.endMessage.outputTokens else null,
+        genMillisForTps = if (tpsFromMessage) messageGenMillis else null,
+        toolMillis = toolMillisInRange(turn.startMillis, turn.endMessage.timestamp)
     )
 }
 
@@ -204,8 +358,10 @@ internal fun formatTaskDuration(millis: Long): String {
  */
 internal fun formatCacheHitRate(inputTokens: Int, cachedInputTokens: Int): String? {
     if (inputTokens <= 0 || cachedInputTokens <= 0) return null
-    val rate = (cachedInputTokens * 100.0 / inputTokens).coerceAtMost(100.0)
-    return "${rate.roundToInt()}%"
+    // 与统计面板共用同一套取整规则（见 ContextUsagePanel.hitPercent）：
+    // 99.79% 这类「四舍五入会进位到 100」的值降级为一位小数，其余取整。
+    // 两处若各写一套，同一份数据在气泡与面板里会显示成两个数。
+    return hitPercent(cachedInputTokens.toLong(), inputTokens.toLong())
 }
 
 @Composable
@@ -365,10 +521,23 @@ internal fun AgentMessageItem(
                             }
                         } else if (isUser) {
                             // 用户消息：右对齐气泡，外观由「通用设置 → 聊天气泡」所选样式决定。
-                            UserMessageBubble(
-                                text = message.content,
-                                maxWidth = maxUserBubbleWidth
-                            )
+                            Column(horizontalAlignment = Alignment.End) {
+                                if (message.isUserInterjection) {
+                                    // 「用户在工作期间插入了一条消息」原本是通知条文案，
+                                    // 移到这里：先说明这条是怎么来的，再读内容，顺序更自然。
+                                    Text(
+                                        text = stringResource(R.string.chat_bg_user_interjection),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(bottom = Spacing.xs)
+                                    )
+                                }
+                                UserMessageBubble(
+                                    text = message.content,
+                                    maxWidth = maxUserBubbleWidth,
+                                    interjection = message.isUserInterjection
+                                )
+                            }
                         } else {
                             // 助手正文：不套容器，直接铺在页面底色上（文档流）。分块之间只留一个段落间距，
                             // 整条消息看起来仍是连续的一段正文。
@@ -397,31 +566,97 @@ internal fun AgentMessageItem(
                         compact = isUser
                     )
                 }
+                // 插话的确认文案统一排在最后：带附件时在文件/图片下方，不带的就在气泡下方。
+                if (isUser && message.isUserInterjection) {
+                    Text(
+                        text = stringResource(R.string.chat_interjection_ack),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = Spacing.xs)
+                    )
+                }
                 // 气泡下方的元信息行（工具消息不显示）：用户消息每条都常驻「时间 + 复制/回退/更多」，
                 // 助手消息只挂整段会话最新的一条，避免每条回复下面都吊一排按钮把聊天记录割碎。
                 // 排列固定为「统计（用量/缓存/耗时）→ 复制 → 更多选项」：信息在前，操作入口收在行尾。
                 //
                 // 用量与耗时按**本轮合计**（1 轮 n 步的所有调用求和）挂在轮末那条助手消息上：
                 // 逐步显示会把一次任务的开销拆成碎片，中间步骤的数字对用户也没有意义。
+                // 统计行只在「调用记录已对上」时渲染（steps > 0）。
+                //
+                // 为什么不用消息表兜底硬撑：token 能从消息表取到，但首 token 与输出速度
+                // 只存在于 llm_call_records，没有兜底列。曾经的做法是 token 走兜底、
+                // 右边两项留空，结果是同一轮里前后两次渲染出不同的数字
+                //（↑1.4M 变成 ↑2.1M，右半边凭空出现），看起来像 bug 又像正常，
+                // 用户无法判断哪个是真的。
+                //
+                // 现在统一为：数据没就绪就整行不显示，就绪后一次性出现。
+                // 唯一的中间态是「短暂没有统计行」，不会闪。
+                // 就绪判据：只要「首 token 或输出速度」有值就渲染整行。
+                // 以前要求 steps > 0（调用记录已对上），但右半边现在随消息落库，
+                // 不必再等 llm_call_records；若仍卡 steps，反而会把刚到的数据藏起来。
+                val statsReady = turnUsage != null &&
+                    (turnUsage.steps > 0 || turnUsage.avgTtfbMillis != null || turnUsage.outputTps != null)
                 val tokenStats = turnUsage
-                    ?.takeIf { it.inputTokens > 0 || it.outputTokens > 0 }
+                    ?.takeIf { statsReady && (it.inputTokens > 0 || it.outputTokens > 0) }
                     ?.let {
                         val inStr = formatTokenCount(it.inputTokens.toLong())
                         val outStr = formatTokenCount(it.outputTokens.toLong())
                         "↑$inStr ↓$outStr"
                     }
-                val cacheHitRate = turnUsage?.let {
+                val cacheHitRate = turnUsage?.takeIf { statsReady }?.let {
                     formatCacheHitRate(it.inputTokens, it.cachedInputTokens)
                 }
+                // 耗时来自消息时间戳（与调用记录无关），即使统计没就绪也能显示，
+                // 它是「这轮跑了多久」的独立事实，不与 token 口径耦合。
                 val durationText = taskDurationMs?.let { formatTaskDuration(it) }
-                val firstTokenText = firstTokenLatencyMs?.takeIf { it > 0 }?.let { formatFirstTokenLatency(it) }
-                val speedText = generationSpeed?.takeIf { it > 0.0 }?.let { formatGenerationSpeed(it) }
+                // 首 token 平均与输出速度直接排在统计行里，不必展开就能看到。
+                val ttfbText = turnUsage?.takeIf { statsReady }?.avgTtfbMillis?.let {
+                    stringResource(R.string.chat_meta_ttfb_short, formatMetaSeconds(it))
+                }
+                val tpsText = turnUsage?.takeIf { statsReady }?.outputTps?.let {
+                    stringResource(R.string.chat_meta_tps_short, it.roundToInt())
+                }
+                // fork 的本步首 token / 生成速度（随消息落库的 firstTokenLatencyMs /
+                // generationSpeedMilli）作兜底：与上游轮平均是同一指标的两种口径，
+                // 轮平均已有值时不重复显示；只有旧消息（无 ttfbMillis/durationMillis）
+                // 或非轮末消息才显示本步值。
+                val firstTokenText = if (ttfbText == null) {
+                    firstTokenLatencyMs?.takeIf { it > 0 }?.let { formatFirstTokenLatency(it) }
+                } else {
+                    null
+                }
+                val speedText = if (tpsText == null) {
+                    generationSpeed?.takeIf { it > 0.0 }?.let { formatGenerationSpeed(it) }
+                } else {
+                    null
+                }
                 val hasMeta = isUser || tokenStats != null || cacheHitRate != null ||
-                    durationText != null || firstTokenText != null || speedText != null
+                    durationText != null || ttfbText != null || tpsText != null ||
+                    firstTokenText != null || speedText != null
+                // 本轮明细可展开：只在轮末助手消息上生效，且有调用记录可对齐（steps > 0）。
+                val hasTurnDetail = !isUser && turnUsage != null &&
+                    (tokenStats != null || durationText != null) && turnUsage.steps > 0
+                var detailExpanded by rememberSaveable(message.id) { mutableStateOf(false) }
+                // 锚点矩形：统计行在窗口中的位置，供浮层做上下翻转判断。
+                // 未测量到（Zero）时浮层不显示，避免闪到屏幕左上角。
+                var anchorRect by remember { mutableStateOf(androidx.compose.ui.unit.IntRect.Zero) }
                 val actionsVisible = isUser || showActions
                 if ((hasContent || hasAttachments) && message.role != MessageRole.TOOL && isChunkFooter &&
                     (actionsVisible || hasMeta)
                 ) {
+                    // 明细以悬浮层呈现：不参与消息流布局，展开与收起都不会推挤下方内容。
+                    if (hasTurnDetail && detailExpanded && turnUsage != null) {
+                        AnchorPopup(
+                            anchor = anchorRect,
+                            onDismiss = { detailExpanded = false }
+                        ) {
+                            TurnDetailCard(
+                                usage = turnUsage,
+                                wallClockMs = taskDurationMs
+                            )
+                        }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         val iconTint = MaterialTheme.colorScheme.onSurfaceVariant
                         // 排过内容才补间隔，否则本行首个元素会被凭空缩进一格
@@ -460,34 +695,82 @@ internal fun AgentMessageItem(
                             }
                             emitted = true
                         }
-                        if (tokenStats != null) {
-                            if (emitted) Spacer(Modifier.width(Spacing.sm))
-                            ChatMetaText(text = tokenStats)
-                            emitted = true
-                        }
-                        if (cacheHitRate != null) {
-                            if (emitted) Spacer(Modifier.width(Spacing.sm))
-                            Icon(
-                                FeatherIcons.Database,
-                                contentDescription = stringResource(R.string.chat_cache_hit_rate, cacheHitRate),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(Modifier.width(2.dp))
-                            ChatMetaText(text = cacheHitRate)
-                            emitted = true
-                        }
-                        if (durationText != null) {
-                            if (emitted) Spacer(Modifier.width(Spacing.sm))
-                            Icon(
-                                FeatherIcons.Clock,
-                                contentDescription = stringResource(R.string.chat_task_duration, durationText),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(Modifier.width(2.dp))
-                            ChatMetaText(text = durationText)
-                            emitted = true
+                        // 整行统计区（token / 缓存 / 耗时 / 首 token / 速度）共用一个点击区：
+                        // 点任何一项都在下方展开同一份明细，不必先找准哪一项可点。
+                        // 把可用项包成列表再统一渲染，避免嵌套 Row 后漏掉其中某项的点击响应。
+                        Row(
+                            modifier = if (hasTurnDetail) {
+                                Modifier
+                                    // 记下统计行的窗口坐标：浮层用它在上下两侧之间自动选边。
+                                    .onGloballyPositioned { coords ->
+                                        // boundsInWindow 给的是 Float 矩形，Popup 定位要 IntRect，逐值取整。
+                                        val r = coords.boundsInWindow()
+                                        anchorRect = androidx.compose.ui.unit.IntRect(
+                                            left = r.left.toInt(),
+                                            top = r.top.toInt(),
+                                            right = r.right.toInt(),
+                                            bottom = r.bottom.toInt()
+                                        )
+                                    }
+                                    .clip(RoundedCornerShape(Radius.xs))
+                                    .clickable(
+                                        onClickLabel = stringResource(
+                                            if (detailExpanded) R.string.common_collapse_action
+                                            else R.string.context_panel_expand_detail
+                                        )
+                                    ) { detailExpanded = !detailExpanded }
+                            } else {
+                                Modifier
+                            },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (tokenStats != null) {
+                                if (emitted) Spacer(Modifier.width(Spacing.sm))
+                                ChatMetaText(text = tokenStats)
+                                emitted = true
+                            }
+                            if (cacheHitRate != null) {
+                                if (emitted) Spacer(Modifier.width(Spacing.sm))
+                                Icon(
+                                    // 与面板同源：用统一的堆叠图标，不再混用两套图标体系。
+                                    PanelIcons.TokenUsage,
+                                    contentDescription = stringResource(R.string.chat_cache_hit_rate, cacheHitRate),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                ChatMetaText(text = cacheHitRate)
+                                emitted = true
+                            }
+                            if (durationText != null) {
+                                if (emitted) Spacer(Modifier.width(Spacing.sm))
+                                Icon(
+                                    // 时长用仪表图标，与面板「会话统计」一致。
+                                    PanelIcons.SessionStats,
+                                    contentDescription = stringResource(R.string.chat_task_duration, durationText),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(Modifier.width(2.dp))
+                                ChatMetaText(text = durationText)
+                                emitted = true
+                            }
+                            // 首 token 平均与输出速度，与上面几项同行显示。
+                            if (ttfbText != null) {
+                                if (emitted) Spacer(Modifier.width(Spacing.sm))
+                                ChatMetaText(text = ttfbText)
+                                emitted = true
+                            }
+                            if (tpsText != null) {
+                                if (emitted) Spacer(Modifier.width(Spacing.sm))
+                                ChatMetaText(text = tpsText)
+                                emitted = true
+                            }
+                            if (hasTurnDetail) {
+                                // 不加箭头：整行可点、点一下往上展开，箭头反而多占位子。
+                                // 可点性靠点击区域的涟漪反馈与展开后的卡片本身传达。
+                                Spacer(Modifier.width(0.dp))
+                            }
                         }
                         // 首 token 延迟与生成速度：口径是「本步」，与上面的轮合计不同，
                         // 所以不合并进 tokenStats，单独成组并带前缀，避免误读成整轮耗时。
@@ -528,6 +811,87 @@ internal fun AgentMessageItem(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 本轮明细卡内容：分组三件套（图标 + 标题 + 分隔线）与行尺寸全部来自
+ * `PanelSection` / `PanelValueRow`，此处不再手写任何字号与间距。
+ *
+ * 数据口径：步数、模型用时与 TTFT 来自 llm_call_records 按轮时间窗聚合（见
+ * [aggregateTurnCallPoints]）；工具用时 = 本轮挂钟耗时 − 模型用时，即工具执行与等待的净时间。
+ */
+@Composable
+private fun TurnDetailCard(
+    usage: TurnUsage,
+    wallClockMs: Long?
+) {
+    // 用埋点实测值：此前是「挂钟 − 模型用时」，把用户思考与后台挂起也算成工具耗时。
+    val toolMillis = usage.toolMillis.takeIf { it > 0 }
+    PanelSection(
+        icon = PanelIcons.TokenUsage,
+        title = stringResource(R.string.context_panel_section_tokens)
+    ) {
+        if (usage.inputTokens > 0) {
+            PanelValueRow(
+                label = stringResource(R.string.context_panel_input),
+                value = formatExactTokenCount(usage.inputTokens.toLong()),
+                suffix = "tok"
+            )
+        }
+        if (usage.outputTokens > 0) {
+            PanelValueRow(
+                label = stringResource(R.string.context_panel_output),
+                value = formatExactTokenCount(usage.outputTokens.toLong()),
+                suffix = "tok"
+            )
+        }
+        formatCacheHitRate(usage.inputTokens, usage.cachedInputTokens)?.let { rate ->
+            PanelValueRow(
+                label = stringResource(R.string.context_panel_cache_hit),
+                value = rate
+            )
+            PanelValueRow(
+                label = stringResource(R.string.context_panel_cache_read),
+                value = formatExactTokenCount(usage.cachedInputTokens.toLong()),
+                suffix = "tok"
+            )
+        }
+    }
+
+    PanelSection(
+        icon = PanelIcons.SessionStats,
+        title = stringResource(R.string.context_panel_section_session),
+        trailing = stringResource(R.string.context_panel_call_count, usage.steps),
+        topSpacing = PanelTokens.groupSpacing
+    ) {
+        if (usage.modelMillis > 0) {
+            PanelValueRow(
+                label = stringResource(R.string.context_panel_model_time),
+                value = formatPanelDuration(usage.modelMillis)
+            )
+        }
+        // 工具用时只在挂钟耗时大于模型用时（确实跑过工具/等待）时才显示：直接相减可能出现
+        // 负数（调用记录未及时落库）或 0，展示出来只让人困惑。
+        if (toolMillis != null && toolMillis > 0) {
+            PanelValueRow(
+                label = stringResource(R.string.chat_turn_detail_tool_time),
+                value = formatPanelDuration(toolMillis)
+            )
+        }
+        usage.avgTtfbMillis?.let { ttfb ->
+            PanelValueRow(
+                label = stringResource(R.string.chat_turn_detail_ttfb),
+                value = formatPanelDuration(ttfb.toLong())
+            )
+        }
+        usage.outputTps?.let { tps ->
+            PanelValueRow(
+                label = stringResource(R.string.chat_turn_detail_tps),
+                value = formatTps(tps),
+                suffix = "tok/s"
+            )
         }
     }
 }
@@ -616,6 +980,7 @@ private fun BackgroundNotificationBar(message: AgentUIMessage) {
         statuses.any { it == "message" } -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.semanticColors.success
     }
+    val isUserMessage = content.contains("<user-message>")
     val label = when {
         summaries.size <= 1 -> summaries.firstOrNull() ?: stringResource(R.string.chat_bg_command_done)
         else -> {
@@ -629,6 +994,10 @@ private fun BackgroundNotificationBar(message: AgentUIMessage) {
             }
         }
     }
+
+    // 用户插话这条通知不渲染：提示语已移到插话气泡上方（见 UserMessageBubble 调用处），
+    // 通知条再画一次就是同一句话出现两遍。
+    if (isUserMessage) return
 
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.xs)) {
         ChatHairline()
@@ -646,13 +1015,21 @@ private fun BackgroundNotificationBar(message: AgentUIMessage) {
                     .background(dotColor)
             )
             Text(
-                text = label,
+                // 用户插话时不显示那句固定的「用户在工作期间插入了一条消息」，
+                // 直接以「你在运行中补充」引出下面的原文，信息更直接。
+                text = if (isUserMessage) {
+                    stringResource(R.string.chat_user_interjection_label)
+                } else {
+                    label
+                },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         }
+        // 用户插话的原文、附件与图片已经在 interjectQueuedRequest 里即时落库，
+        // 由用户气泡完整显示。通知条只保留状态行，避免文字与附件重复出现两次。
     }
 }
 

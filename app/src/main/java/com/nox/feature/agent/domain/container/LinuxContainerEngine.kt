@@ -1,5 +1,6 @@
 package com.nox.feature.agent.domain.container
 
+import android.os.Build
 import com.nox.core.util.BoundedLineReader
 import com.nox.core.util.FileLogger
 import com.nox.core.util.LINE_TRUNCATED_NOTE
@@ -808,7 +809,7 @@ class LinuxContainerEngine @Inject constructor(
         return ProotInvocation(
             argv,
             buildContainerEnv(profile) + profile.env + extraEnv,
-            hostWorkingDir = hostCwdFor(false, profile)
+            hostWorkingDir = hostCwdFor(useTawcroot = false, profile)
         )
     }
 
@@ -835,7 +836,20 @@ class LinuxContainerEngine @Inject constructor(
         profile.useTawcroot && containerInstaller.hasTawcroot() && tawcrootSupported()
 
     /**
-     * 构造进入容器执行 [command] 的完整调用（argv + env）。
+     * tawcroot 的平台门槛：Android 10+ 且 64 位进程。
+     *
+     * 它靠 seccomp 过滤器替换 ptrace 方案，低版本内核缺对应接口；
+     * 32 位进程无法加载 aarch64 的静态二进制，且 seccomp 过滤器会
+     * KILL_PROCESS 掉 32 位 personality 调用，必须硬拦、不能“试了再说”。
+     * 任一不满足就静默回退 PRoot。
+     */
+    private fun tawcrootSupported(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            Build.SUPPORTED_64_BIT_ABIS.isNotEmpty() &&
+            android.os.Process.is64Bit()
+
+    /**
+     * 构造进入容器执行 [command] 的完整调用（PRoot 或 tawcroot）（argv + env）。
      * 暴露给终端会话：Termux TerminalSession 需要把可执行文件与参数分开传入。
      */
     fun buildProotInvocation(command: String, projectPath: String?): ProotInvocation {
@@ -863,8 +877,11 @@ class LinuxContainerEngine @Inject constructor(
     }
 
     /**
-     * 构造 PRoot 调用的公共前缀 argv：proot 二进制 + rootfs + 标准绑定 + 伪 root + 工作区绑定，
-     * 但**不含**最终的客户机命令（由各调用方自行追加 `/bin/sh -c …` 或 `exec` 形式）。
+     * 构造容器调用的公共前缀 argv（不含最终的客户机命令，由各调用方自行追加
+     * `/bin/sh -c …` 或 `exec` 形式）。这是后端分发的唯一入口：tawcroot 开关开、
+     * 二进制在、平台满足时返回 [buildTawcrootBaseArgv] 的前缀，否则回退 PRoot
+     * 前缀（proot 二进制 + rootfs + 标准绑定 + 伪 root + 工作区绑定）。
+     * 调用方据 [tawcrootActive] 决定工作目录语义（cd vs -w）与宿主 cwd。
      */
     private fun buildBaseProotArgv(projectPath: String?, profile: ContainerProfile): MutableList<String> {
         val rootfs = containerInstaller.rootfsDirFor(profile).absolutePath
@@ -931,16 +948,6 @@ class LinuxContainerEngine @Inject constructor(
     }
 
     /**
-     * tawcroot 是否可用：官方只支持 Android 10+ 的 64 位进程。
-     *
-     * 32 位进程下 seccomp 过滤器会 KILL_PROCESS 掉 32 位 personality 调用，
-     * 所以这里必须硬拦，不能“试了再说”。
-     */
-    private fun tawcrootSupported(): Boolean =
-        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q &&
-            android.os.Process.is64Bit()
-
-    /**
      * 构造 tawcroot 的 argv：`tawcroot [-s] -r ROOTFS [-b SRC:DST]... -- CMD [ARGS...]`。
      *
      * 与 PRoot 的差异：
@@ -987,6 +994,13 @@ class LinuxContainerEngine @Inject constructor(
         }
         // tawcroot 要求 `--` 分隔符，后面才是客户机命令
         argv.add("--")
+        // 自检（上游 tawcrootArgvProblems）：argv 一旦不符规范，容器里所有命令
+        // 都会失效且报错难懂，构建期就记错误日志暴露问题。此处只有前缀、命令
+        // 由调用方随后追加，故补一个占位命令再校验——既避免把「-- 后还没有
+        // 命令」误报，也避免把用户命令里的 -w 等 token 误判为 PRoot 参数。
+        tawcrootArgvProblems(argv + "<command>").takeIf { it.isNotEmpty() }?.let { problems ->
+            FileLogger.e(TAG, "tawcroot argv 不合规范: ${problems.joinToString("；")}（argv=$argv）")
+        }
         return argv
     }
 
@@ -1092,4 +1106,40 @@ class LinuxContainerEngine @Inject constructor(
         }
         return processBuilder
     }
+}
+
+/**
+ * tawcroot 的 argv 规范校验（供构建与单测共用）。
+ *
+ * tawcroot 的用法是 `tawcroot [-s] -r ROOTFS [-b SRC:DST[:ro]]... -- CMD [ARGS...]`，
+ * 与 PRoot 有三处硬性差异，任一处不满足都会让容器里**所有命令失效**：
+ *
+ *  1. 必须有 `--` 分隔选项与命令。缺了它，第一个命令参数（/bin/sh）会被当成未知选项，
+ *     报 `tawcroot: unknown option: /bin/sh` 直接退出。2026-11-30 实机踩到过。
+ *  2. 没有 `-0`（内置 fake-root）与 `-w`（用 cd 代替），传了会当未知选项。
+ *  3. `-b` 必须 `src:dst` 形式，缺冒号直接 exit 84。
+ *
+ * @return 不满足的项；空列表表示合规。
+ */
+internal fun tawcrootArgvProblems(argv: List<String>): List<String> {
+    val problems = mutableListOf<String>()
+    val sep = argv.indexOf("--")
+    if (sep < 0) {
+        problems += "缺少 `--` 分隔符：第一个命令参数会被当成未知选项"
+    } else if (sep == argv.lastIndex) {
+        problems += "`--` 之后没有命令"
+    }
+    if ("-0" in argv) problems += "包含 PRoot 专属参数 -0"
+    if ("-w" in argv) problems += "包含 PRoot 专属参数 -w"
+    argv.forEachIndexed { i, token ->
+        if (token == "-b") {
+            val bind = argv.getOrNull(i + 1)
+            if (bind == null) {
+                problems += "第 $i 个 -b 后缺少绑定值"
+            } else if (!bind.contains(':')) {
+                problems += "-b 的绑定值 `$bind` 不是 src:dst 形式"
+            }
+        }
+    }
+    return problems
 }

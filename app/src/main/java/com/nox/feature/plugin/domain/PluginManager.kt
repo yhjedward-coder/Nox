@@ -703,9 +703,10 @@ class PluginManager internal constructor(
     /**
      * 清掉「有安装记录、但安装目录已不存在」的幽灵条目。
      *
-     * 正常情况下卸载会同时删记录与目录，但写盘失败或事务回滚时可能只留下记录，
-     * 表现为插件已不在列表却仍贡献工具。只处理状态明确为 MISSING 的条目：
-     * 其他异常状态（损坏、清单不匹配）的目录还在，不该当成卸载残留。
+     * 2026-11-29 上游同步：正常情况下卸载会同时删记录与目录，
+     * 但写盘失败或事务回滚时可能只留下记录，表现为插件已不在列表却仍贡献工具。
+     * 只处理状态明确为 MISSING 的条目：其他异常状态（损坏、清单不匹配）
+     * 的目录还在，不该当成卸载残留。
      */
     private fun dropMissingRecords(installed: List<InstalledPlugin>, registryFailed: Boolean) {
         if (registryFailed) return

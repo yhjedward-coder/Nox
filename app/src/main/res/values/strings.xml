@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Nox</string>
+    <string name="app_name">AiMax</string>
     <string name="common_tool_missing_argument">缺少参数：%1$s。</string>
     <string name="plan_mode_invalid_action">无效的 action：%1$s。支持 enter 或 exit。</string>
     <string name="plan_mode_already_active">当前已处于 PLAN（计划）模式。</string>
@@ -230,6 +230,28 @@
 
     <!-- 存储空间页 -->
     <string name="settings_storage">存储空间</string>
+    <string name="legacy_migration_title">迁移旧版数据</string>
+    <string name="legacy_migration_desc">从改名前的 com.aigo 迁移全部数据到当前应用：会话、供应商与模型、MCP、插件、技能、记忆、设置与工作区记录。迁移需要宿主 Root；会先清空当前空数据并保留一份备份。</string>
+    <string name="legacy_migration_legacy_package">旧包</string>
+    <string name="legacy_migration_installed">已安装</string>
+    <string name="legacy_migration_missing">未检测到</string>
+    <string name="legacy_migration_sessions">会话数</string>
+    <string name="legacy_migration_providers">供应商数</string>
+    <string name="legacy_migration_size">旧包数据大小</string>
+    <string name="legacy_migration_workdir">旧工作目录</string>
+    <string name="legacy_migration_workdir_missing">不存在</string>
+    <string name="legacy_migration_channel">Root 执行通道</string>
+    <string name="legacy_migration_diagnostics">各通道探测结果（用于排查为什么看不到旧包）</string>
+    <string name="legacy_migration_breakdown">各项体积</string>
+    <string name="legacy_migration_free_space">目标分区可用</string>
+    <string name="legacy_migration_skip_hint">容器内 Gradle 缓存与依赖目录不会搬（重建时重新下载），其余数据整体复制。</string>
+    <string name="legacy_migration_include_rootfs">连容器环境一起迁移</string>
+    <string name="legacy_migration_include_rootfs_hint">容器 rootfs 可达 20 GB 以上，迁移会慢很多。只在需要保留旧容器里的开发环境时打开。</string>
+    <string name="legacy_migration_recheck">重新检查</string>
+    <string name="legacy_migration_start">开始迁移</string>
+    <string name="legacy_migration_confirm_title">确认迁移旧版数据？</string>
+    <string name="legacy_migration_confirm_body">将停止旧包与新包进程，把 com.aigo 的数据复制到 com.aimax，并把 Download/AiGo/AiGo开发 改名为 Download/AiGo/AiMax开发。当前新包的空数据会移入 backup 目录保留。迁移完成后需要彻底退出并重新打开应用。</string>
+    <string name="legacy_migration_confirm_action">开始迁移</string>
     <string name="settings_session_management">会话管理</string>
     <string name="settings_session_detail">会话内容</string>
     <string name="storage_refresh">重新统计</string>
@@ -286,8 +308,15 @@
     <string name="settings_app_icon">图标设置</string>
     <string name="app_icon_sheet_title">应用图标</string>
     <string name="app_icon_sheet_hint">切换后会自动回到桌面，部分启动器需要几秒刷新图标</string>
-    <string name="app_icon_default">默认</string>
-    <string name="app_icon_glasses">绿镜黑猫</string>
+    <string name="app_icon_kun_default">鲲 · 金黄</string>
+    <string name="app_icon_change_hint">点击更换应用图标</string>
+    <string name="app_icon_kun_moyu">鲲 · 墨羽</string>
+    <string name="app_icon_kun_tianqing">鲲 · 天青</string>
+    <string name="app_icon_kun_zheshi">鲲 · 赭石</string>
+    <string name="app_icon_kun_biyu">鲲 · 碧羽</string>
+    <string name="app_icon_kun_zishou">鲲 · 紫绶</string>
+    <string name="app_icon_default">绿镜黑猫</string>
+    <string name="app_icon_glasses">蓝底双猫</string>
     <string name="app_icon_wrench">扳手黑猫</string>    <string name="theme_auto">自动</string>
     <string name="theme_dark">深色</string>
     <string name="theme_light">浅色</string>
@@ -427,11 +456,6 @@
     <string name="settings_category_background">后台运行</string>
     <string name="settings_category_system_permissions">系统权限</string>
     <string name="settings_user_guide">使用手册</string>
-    <string name="settings_sponsor">赞助</string>
-    <string name="sponsor_title">支持 Nox</string>
-    <string name="sponsor_desc">如果 Nox 对你有帮助，欢迎请我喝一杯咖啡</string>
-    <string name="sponsor_qr_desc">赞赏码</string>
-    <string name="sponsor_thanks">感谢您的支持</string>
 
     <!-- i18n: UI 文案 -->
     <!-- Common -->
@@ -444,6 +468,20 @@
     <string name="common_paste">粘贴</string>
     <string name="common_allow">允许</string>
     <string name="common_close">关闭</string>
+    <string name="root_access_title">Root 权限</string>
+    <string name="root_access_checking">正在检测 su…</string>
+    <string name="root_access_disabled_probe_hint">Root 关闭时不探测 su；点击启用后会检测并请求授权。</string>
+    <string name="root_access_su_available">已通过 %1$s 获得 uid 0</string>
+    <string name="root_access_su_unavailable">未检测到可用 su，或 su 尚未授权 AiMax</string>
+    <string name="root_access_enable_title">启用 Root 工具</string>
+    <string name="root_access_enable_desc">默认关闭。开启后 AI 才能看到宿主 Root 工具；每条命令仍需单独确认，除非另外开启跳过确认。</string>
+    <string name="root_access_other_data_title">允许访问其他应用数据</string>
+    <string name="root_access_other_data_desc">允许 Root 命令读取或修改其他应用私有目录，如 /data/user/0/包名。高敏感权限；关闭时目标路径与递归扫描会被拦截。</string>
+    <string name="root_access_skip_confirm_title">跳过逐次命令确认</string>
+    <string name="root_access_skip_confirm_desc">开启后已通过策略检查的 Root 命令不再逐条弹窗。敏感应用数据开关与系统关键区硬拒绝仍独立生效。</string>
+    <string name="root_access_hard_denies">系统关键目录写入、系统分区重挂载、shell/解释器与不可判定命令始终拦截。</string>
+    <string name="action_close">关闭</string>
+    <string name="root_access_recheck">重新检测</string>
     <string name="common_clear">清除</string>
     <string name="common_more">更多</string>
     <string name="workbench_split_handle">拖动调整分栏宽度</string>
@@ -493,7 +531,7 @@
     <string name="credential_auto_inject_title">自动注入凭证</string>
     <string name="credential_auto_inject_hint">把应用中保存的 git 凭据同步到远程服务器，仅对当前工作区根目录下的仓库生效，不影响你在服务器上手动使用 git</string>
     <string name="credential_auto_inject_prompt_title">自动注入 git 凭证？</string>
-    <string name="credential_auto_inject_prompt_body">是否让 Nox 把应用中保存的 git 凭据同步到该远程服务器？仅对当前工作区根目录下的仓库生效，不会改动服务器的全局 git 配置。</string>
+    <string name="credential_auto_inject_prompt_body">是否让 AiMax 把应用中保存的 git 凭据同步到该远程服务器？仅对当前工作区根目录下的仓库生效，不会改动服务器的全局 git 配置。</string>
     <string name="credential_auto_inject_enable">开启</string>
     <string name="common_rename">重命名</string>
     <string name="common_hide">隐藏</string>
@@ -541,9 +579,9 @@
     <string name="chat_fast_mode_cost_hint">响应更快，可能产生额外费用</string>
     <string name="chat_touch_lock">防误触</string>
     <string name="touch_lock_active_title">防误触模式已开启</string>
-    <string name="touch_lock_hold_hint">长按 %1$d 秒退出</string>
-    <string name="touch_lock_holding_countdown">继续按住（%1$d 秒）</string>
-    <string name="touch_lock_unlock_cd">长按 3 秒退出防误触模式</string>
+    <string name="touch_lock_hold_hint">长按 %1$s 秒退出</string>
+    <string name="touch_lock_holding_countdown">继续按住（%1$s 秒）</string>
+    <string name="touch_lock_unlock_cd">长按 %1$s 秒退出防误触模式</string>
     <string name="chat_fast_mode_active_description">Fast 模式已开启，思考强度 %1$s</string>
     <string name="chat_reasoning_effort">思考强度</string>
     <string name="chat_reasoning_effort_none">不思考</string>
@@ -601,8 +639,15 @@
     <string name="agent_model_not_selected">未选择</string>
     <!-- About -->
     <string name="about_version">版本</string>
-    <string name="about_community">交流群</string>
-    <string name="about_community_copied">群号已复制</string>
+    <string name="about_community">联系邮箱</string>
+    <string name="about_app_name_slogan_title">更新内容</string>
+    <string name="about_release_notes_more">更多更新日记（共 %1$d 个版本）</string>
+    <string name="about_release_notes_collapse">收起更新日记</string>
+    <string name="about_release_notes_loading">正在获取版本信息…</string>
+    <string name="about_release_notes_empty">暂无发布记录。发布第一个版本后，这里会显示更新日记。</string>
+
+
+    <string name="about_community_copied">邮箱已复制</string>
     <string name="about_github_repo">GitHub 仓库（上游）</string>
     <string name="about_github_upstream_nox">Nox 上游</string>
     <string name="about_github_upstream_aicode">AiCode 上游</string>
@@ -614,12 +659,18 @@
     <string name="about_up_to_date">已经是最新版本</string>
     <string name="about_up_to_date_detail">当前版本 v%1$s，已是 GitHub 上最新的 Release。</string>
     <string name="about_new_version_found">发现新版本</string>
+    <string name="about_new_version_same">v%1$s 有修复更新</string>
+    <string name="about_new_version_same_detail">版本号未变，本次是修复补充。建议更新以取得这些修补：</string>
     <string name="about_download">前往下载</string>
     <string name="about_later">稍后</string>
     <string name="about_check_failed">检查失败</string>
     <string name="about_ok">确定</string>
     <string name="about_parse_version_failed">无法解析最新版本号</string>
     <string name="about_network_error">网络错误</string>
+    <string name="about_rate_limited">GitHub 接口限流，约 %1$d 分钟后恢复</string>
+    <string name="about_rate_limited_detail">未注册的匿名请求每小时只能查 60 次，当前已用完。这不代表已是最新版本，稍后重试即可。</string>
+    <string name="about_http_error">版本查询失败（HTTP %1$d）</string>
+    <string name="about_parse_error">版本信息解析失败</string>
     <string name="about_auto_check_update">自动检查更新</string>
     <string name="about_auto_check_update_desc">打开 App 时自动检测新版本</string>
     <string name="about_update_channel">更新通道</string>
@@ -646,13 +697,14 @@
     <string name="about_update_download_failed">下载失败</string>
     <string name="about_update_download_failed_hint">可在「设置 → 关于 → 下载镜像源」更换镜像后重试</string>
     <string name="about_update_retry">重试</string>
+    <string name="about_update_no_asset">没拿到安装包地址：更新检查可能被 GitHub 限流。请稍后重试，或点「浏览器下载」直接取包。</string>
     <string name="about_update_verify_not_apk">下载到的文件不是有效安装包</string>
     <string name="about_update_verify_package">安装包与当前应用不匹配</string>
     <string name="about_update_verify_signature">安装包签名与当前应用不一致，请改用浏览器下载</string>
     <string name="about_update_verify_not_newer">安装包版本不高于当前版本</string>
     <string name="about_update_install_failed">没有可用的安装程序</string>
 
-    <string name="agreement_title">欢迎使用 Nox</string>
+    <string name="agreement_title">欢迎使用 AiMax</string>
     <string name="agreement_terms">用户协议</string>
     <string name="agreement_privacy">隐私政策</string>
     <string name="agreement_notice_prefix">使用前，请阅读并同意</string>
@@ -662,8 +714,8 @@
     <string name="agreement_notice_suffix">，了解使用规则与数据处理方式。\n\n点击“同意并继续”表示你已阅读并同意上述两份文件。</string>
     <string name="agreement_accept">同意并继续</string>
     <string name="agreement_decline">不同意</string>
-    <string name="agreement_terms_url">https://xzyy03.github.io/Nox/terms.html</string>
-    <string name="agreement_privacy_url">https://xzyy03.github.io/Nox/privacy.html</string>
+    <string name="agreement_terms_url">https://github.com/steveneng2020/AiMax/blob/main/docs-site/docs/terms.md</string>
+    <string name="agreement_privacy_url">https://github.com/steveneng2020/AiMax/blob/main/docs-site/docs/privacy.md</string>
 
     <!-- Ask User Question -->
     <string name="ask_confirm_title">AI 需要你的确认</string>
@@ -788,6 +840,24 @@
     <string name="session_group_pinned">置顶</string>
     <string name="session_group_month_format">yyyy年M月</string>
     <string name="chat_settings">设置</string>
+    <string name="chat_drawer_plugin_section">插件</string>
+    <string name="chat_drawer_plugin_source">插件 %1$s</string>
+    <string name="chat_drawer_more_plugins">更多插件</string>
+    <string name="touch_lock_unlock_hint">长按屏幕退出防误触模式</string>
+    <string name="touch_lock_brightness_denied">未授予「修改系统设置」权限，防误触只拦截触摸，不会调暗屏幕</string>
+    <string name="plugin_menu_export">导出插件安装包</string>
+    <string name="plugin_menu_share">分享插件安装包（不含用户数据）</string>
+    <string name="plugin_menu_hide">从抽屉隐藏</string>
+    <string name="plugins_export_failed">导出失败，请确认插件已完整安装</string>
+    <string name="plugins_export_failed_reason">导出失败：%1$s</string>
+    <string name="plugins_export_done">已保存到：%1$s</string>
+    <!-- 微信/QQ 不接收系统分享的 zip（实测：系统文件管理器分享同样失败），
+         只能从微信「聊天 → + → 文件」里选，所以这里直接给路径。 -->
+    <string name="plugins_exported_for_wechat">已保存到 %1$s\n微信发送请用聊天窗口的 + → 文件，选这个包</string>
+    <string name="plugins_drawer_visibility_title">抽屉显示</string>
+    <string name="plugins_drawer_visibility_hint">关闭后该入口不再出现在侧边抽屉里，插件本身仍正常工作</string>
+    <string name="plugins_drawer_more_row_hint">抽屉底部「更多插件」入口，关掉后可从设置重新打开</string>
+    <string name="plugins_store_export_share">下载安装包到本地</string>
     <string name="chat_pin_session">置顶</string>
     <string name="chat_unpin_session">取消置顶</string>
     <string name="chat_delete_session">删除会话</string>
@@ -855,7 +925,7 @@
     <string name="chat_export_session_failed">导出失败</string>
 
     <!-- Chat Input Bar -->
-    <string name="chat_input_placeholder">交给 Nox 去完成</string>
+    <string name="chat_input_placeholder">交给 AiMax 去完成</string>
     <string name="chat_queue_hint">AI 正在处理中，回车发送将自动排队</string>
     <string name="chat_input_expand">展开输入框</string>
     <string name="chat_mention_loading">正在加载文件列表…</string>
@@ -870,8 +940,8 @@
     <string name="chat_queue_drag">拖拽排序</string>
     <string name="chat_upload_file">上传文件</string>
     <string name="chat_upload_app">上传应用</string>
-    <string name="phone_control_service_label">Nox 手机控制</string>
-    <string name="phone_control_service_description">允许 Nox 读取当前界面并点击、输入、滑动，用于自动化操作手机。</string>
+    <string name="phone_control_service_label">AiMax 手机控制</string>
+    <string name="phone_control_service_description">允许 AiMax 读取当前界面并点击、输入、滑动，用于自动化操作手机。</string>
     <string name="settings_phone_control_title">手机控制</string>
     <string name="settings_plugins">插件</string>
     <string name="plugins_badge">插件</string>
@@ -929,6 +999,13 @@
     <string name="chat_cache_hit_rate">缓存命中率 %1$s</string>
     <string name="chat_status_generating">正在生成</string>
     <string name="chat_status_thinking">正在思考</string>
+    <!-- 等待首 token 超过 3 秒后附在「正在思考」后面，让用户知道等了多久、还要多久。
+         实测首字延迟中位 6.3s、P90 14.9s，用户干等时无法判断是卡住了还是正常。 -->
+    <string name="chat_status_waited">已等 %1$ds</string>
+    <!-- 等过中位 6.3s 后追加：说明这就是常态，不必担心 -->
+    <string name="chat_status_normal_wait">正常范围</string>
+    <!-- 等过历史 P90 之后的提示：区分「模型侧慢」与「自己网络/设备问题」 -->
+    <string name="chat_status_server_slow">服务端较慢</string>
     <string name="chat_status_calling_tool">正在调用工具</string>
     <string name="chat_status_running_command">正在执行命令</string>
     <string name="chat_status_editing_file">正在编辑文件</string>
@@ -1119,7 +1196,7 @@
     <string name="credential_device_waiting_desc">完成授权后将自动绑定并保存凭据</string>
     <string name="credential_device_success_title">授权成功</string>
     <string name="credential_device_success">已成功关联账号 %1$s 并保存凭据</string>
-    <string name="credential_device_install_required">已登录为 %1$s。还需把 Nox 安装到你的仓库，之后才能推送/拉取代码。</string>
+    <string name="credential_device_install_required">已登录为 %1$s。还需把 AiMax 安装到你的仓库，之后才能推送/拉取代码。</string>
     <string name="credential_device_install_now">去安装</string>
     <string name="credential_device_install_later">稍后</string>
     <string name="credential_device_failed_title">授权未能完成</string>
@@ -1420,7 +1497,7 @@
     <string name="mcp_details">详情</string>
 
     <!-- Custom Prompts -->
-    <string name="prompts_title">系统规则</string>
+    <string name="prompts_title">提示词</string>
     <string name="prompts_sort_long_press">长按可调整顺序</string>
     <string name="prompts_empty">暂无可用片段</string>
     <string name="prompts_source_project">项目</string>
@@ -1957,7 +2034,7 @@
     <string name="crash_restart">重启应用</string>
     <string name="crash_exit">退出应用</string>
     <string name="crash_log_hint">完整日志文件位置：%1$s</string>
-    <string name="crash_report_title">Nox 崩溃报告</string>
+    <string name="crash_report_title">AiMax 崩溃报告</string>
     <string name="crash_report_time">时间：%1$s</string>
     <string name="crash_report_version">版本：%1$s</string>
     <string name="crash_report_device">设备：%1$s</string>
@@ -2186,7 +2263,7 @@
     <string name="plugins_empty_hint">点右上角「＋」导入插件包（.zip）。插件可以为 AI 提供额外的技能和子代理。</string>
     <string name="plugins_empty_title">还没有安装插件</string>
     <string name="plugins_enable">启用插件</string>
-    <string name="plugins_error_api_incompatible">插件要求的插件接口版本（%1$s）与当前 Nox 不兼容。</string>
+    <string name="plugins_error_api_incompatible">插件要求的插件接口版本（%1$s）与当前 AiMax 不兼容。</string>
     <string name="plugins_error_archive_too_large">压缩包过大。</string>
     <string name="plugins_error_archive_too_many">压缩包内的文件过多。</string>
     <string name="plugins_error_archive_unreadable">无法读取这个文件，它不是有效的 ZIP 压缩包。</string>
@@ -2227,6 +2304,8 @@
     <string name="plugins_installing">正在安装…</string>
     <string name="plugins_probing">正在检测下载线路…</string>
     <string name="plugins_downloading">正在下载插件包…</string>
+    <string name="plugins_downloading_percent">正在下载 %1$d%%…</string>
+    <string name="plugins_verifying">正在校验插件包…</string>
     <string name="plugins_item_subtitle">v%1$s · %2$s</string>
     <string name="plugins_mcp_transport_http">HTTP</string>
     <string name="plugins_mcp_transport_stdio">stdio</string>
@@ -2294,8 +2373,8 @@
     <string name="plugins_store_mirror_label">镜像加速地址</string>
     <string name="plugins_store_refresh_done">索引刷新完成</string>
     <string name="plugins_store_refresh_done_failed">索引刷新完成，失败 %1$d 个</string>
-    <string name="plugins_store_requires_min_version">要求 Nox &gt;= %1$s</string>
-    <string name="plugins_store_min_version_notice">插件声明要求 Nox &gt;= %1$s，仍可尝试安装</string>
+    <string name="plugins_store_requires_min_version">要求 AiMax &gt;= %1$s</string>
+    <string name="plugins_store_min_version_notice">插件声明要求 AiMax &gt;= %1$s，仍可尝试安装</string>
     <string name="plugins_store_retry">重试</string>
     <string name="plugins_store_sources_hint">一行一个地址；官方索引始终保留并排在最前。
         第三方源由你自行添加和担保，出问题需自行承担，请确认来源安全。</string>
@@ -2379,4 +2458,107 @@
     <string name="session_mgmt_tag_remote_connected">远程·已连接</string>
     <string name="session_mgmt_tag_remote_offline">远程/离线</string>
     <string name="session_mgmt_view_content">查看会话内容</string>
+    <string name="chat_clipboard_image_hint">剪贴板有图片，点此作为附件插入</string>
+    <string name="touch_lock_hold_title">解锁时长</string>
+    <string name="touch_lock_hold_desc">在防误触模式下，需要按住屏幕多久才会退出。时间越短越容易解开，也越容易误触。</string>
+    <string name="touch_lock_hold_seconds">%1$s 秒</string>
+    <string name="touch_lock_hold_seconds_decimal">%1$s 秒</string>
+    <string name="touch_lock_hold_min_hint">0.1 秒（几乎点一下就开）</string>
+    <string name="touch_lock_hold_max_hint">5 秒</string>
+    <string name="chat_clipboard_image_dismiss">不再提示</string>
+    <string name="plugin_menu_block">屏蔽此插件</string>
+    <string name="plugin_blocked_toast">已屏蔽「%1$s」</string>
+    <string name="plugin_unblocked_toast">已恢复「%1$s」</string>
+    <string name="plugins_blocked_entry">已屏蔽的插件</string>
+    <string name="plugins_blocked_empty">没有屏蔽任何插件</string>
+    <string name="plugins_update_action">更新</string>
+
+    <!-- 上下文用量面板 -->
+    <string name="context_panel_title">上下文用量</string>
+    <string name="context_panel_estimated">估算值</string>
+    <string name="context_panel_section_context">上下文用量</string>
+    <string name="context_panel_section_tokens">Token 用量</string>
+    <string name="context_panel_section_performance">性能</string>
+    <string name="context_panel_section_calls">调用明细</string>
+    <string name="context_panel_section_compaction">压缩管理</string>
+    <string name="context_panel_input">输入</string>
+    <string name="context_panel_output">输出</string>
+    <string name="context_panel_output_with_reasoning">%1$s（其中推理 %2$s）</string>
+    <string name="context_panel_cache_hit">缓存命中（累计）</string>
+    <string name="context_panel_cache_miss">未命中</string>
+    <string name="context_panel_cache_write">缓存写入</string>
+    <string name="context_panel_ttfb">首 token 平均</string>
+    <string name="context_panel_avg_duration">平均耗时</string>
+    <string name="context_panel_tps">输出速度</string>
+    <string name="context_panel_total_calls">总调用</string>
+    <string name="context_panel_chat_calls">对话调用</string>
+    <string name="context_panel_compaction_calls">压缩调用</string>
+    <string name="context_panel_errors">失败</string>
+    <string name="context_panel_retries">重试</string>
+    <string name="context_panel_threshold_range">50%–95%</string>
+    <string name="context_panel_compact_now">立即压缩上下文</string>
+    <string name="context_panel_compacting">正在压缩…</string>
+    <string name="context_panel_no_data">暂无调用记录</string>
+    <string name="chat_user_interjection_label">你在运行中补充的要求</string>
+    <string name="chat_interjection_header">用户中途插话，具体内容如下：</string>
+    <!-- 插话气泡上方的来源说明：与通知条同一句文案，避免两处各写一份而更新时漏改。 -->
+    <string name="chat_bg_user_interjection">用户在工作期间插入了一条消息</string>
+    <string name="chat_interjection_ack">已收到用户新要求，并优先执行。</string>
+    <!-- 上下文用量入口按钮的提示文案（内容描述，供读屏） -->
+    <!-- 上下文用量入口按钮的无障碍描述 -->
+    <string name="context_btn_normal">上下文已用 %1$d%%，点开查看用量明细</string>
+    <string name="context_btn_warn">上下文已达 %1$d%%，点开立即压缩</string>
+    <string name="context_panel_close">关闭</string>
+<string name="context_panel_cache_read">缓存读取</string>
+    <string name="context_panel_section_session">会话统计</string>
+    <string name="context_panel_section_auto_compact">自动压缩</string>
+    <string name="context_panel_last_compaction">上次压缩（单次）</string>
+    <string name="context_panel_compaction_total">压缩产出合计（共 %1$d 次）</string>
+    <string name="context_panel_subagent_count">子代理（%1$d 个）</string>
+    <string name="context_panel_subagent_output">子代理输出</string>
+    <string name="context_panel_non_incremental_miss">非增量未命中</string>
+    <string name="context_panel_rounds_steps">%1$d 轮 · %2$d 步</string>
+    <string name="context_panel_call_count">%1$d 次调用</string>
+    <!-- 会话统计组右侧：轮=用户发起次数，步=轮内模型调用次数。与「次调用」区分，避免被误读成聊了 N 轮。 -->
+    <string name="context_panel_turns_steps">%1$d 轮 %2$d 步</string>
+    <string name="context_panel_model_time">模型用时</string>
+    <string name="context_panel_errors_retries">失败 / 重试</string>
+    <!-- 有中断时标签必须同步变三段：否则出现「2 个名称配 3 个数值」，用户不知道中间那个数是什么。 -->
+    <string name="context_panel_errors_cancelled_retries">失败 / 中断 / 重试</string>
+    <string name="context_panel_compact_now_sc">手动压缩上下文</string>
+    <string name="context_panel_expand_detail">展开详情</string>
+    <string name="chat_turn_detail_toggle">本轮明细</string>
+    <string name="chat_turn_detail_tool_time">工具调用用时</string>
+    <string name="chat_turn_detail_ttfb">首 token 平均</string>
+    <string name="chat_turn_detail_tps">输出速度</string>
+    <string name="chat_meta_ttfb_short">首 token %1$s</string>
+    <string name="chat_meta_tps_short">%1$d tok/s</string>
+    <string name="settings_a11y_group_title">无障碍保活</string>
+    <string name="settings_a11y_status">服务状态</string>
+    <string name="settings_a11y_state_connected">已连接，手机控制可用</string>
+    <string name="settings_a11y_state_listed_only">设置里开着，但服务没连上。点这里去重新开启</string>
+    <string name="settings_a11y_state_off">未启用。点这里去系统设置开启</string>
+    <string name="settings_a11y_level">本机能力</string>
+    <string name="settings_a11y_level_hook">系统模块接管：掉线会被自动纠正，无需人工干预</string>
+    <string name="settings_a11y_level_root">可自动恢复：检测到掉线会自己写回设置</string>
+    <string name="settings_a11y_level_observe">仅能感知：掉线时会提醒你，但需要手动开启</string>
+    <string name="settings_a11y_keep_title">自动保持无障碍</string>
+    <string name="settings_a11y_keep_desc_hook">已由系统模块接管，此处无需开启</string>
+    <string name="settings_a11y_keep_desc_root">掉线时自动写回设置；只补回本应用，不影响其他无障碍服务</string>
+    <string name="settings_a11y_keep_desc_observe">本机没有 Root，无法自动恢复，因此该开关不可用</string>
+    <string name="settings_a11y_disabled_count">被系统关闭过</string>
+    <string name="settings_a11y_disabled_count_desc">累计 %1$d 次。数字增长快说明厂商在反复关它</string>
+    <string name="settings_a11y_hint_hook">系统模块已在后台维护，通常不需要你操作。若仍失效，可在系统设置里手动重开。</string>
+    <string name="settings_a11y_hint_no_root">要让它自动恢复，需要 Root 权限（用 su 写回系统设置）。没有 Root 时，掉线会立即提醒，点状态那一行可直接跳去开启。</string>
+    <string name="settings_permission_health">权限健康</string>
+    <string name="settings_permission_health_summary">%1$d / %2$d 项就绪</string>
+    <string name="settings_permission_health_group">权限与状态</string>
+    <string name="settings_permission_storage_granted_hint">存储访问已授予。如需撤销：设置 → 应用 → AiMax → 权限</string>
+    <string name="settings_permission_health_hint">这里只显示状态，点任意一项可跳到系统里设置。带「需注意」的项看着是开着的，但实际功能不可用。</string>
+    <string name="settings_perm_state_ready">已就绪</string>
+    <string name="settings_perm_state_attention">需注意</string>
+    <string name="settings_perm_state_missing">未授予</string>
+    <string name="settings_a11y_service_row">无障碍服务</string>
+    <string name="settings_a11y_state_enabled">已启用</string>
+    <string name="settings_a11y_state_disabled">未连接</string>
 </resources>

@@ -184,7 +184,16 @@ sealed interface UpdateCheckUiState {
     data class NewVersion(
         val latestTag: String,
         val changelog: String,
-        val asset: UpdateAsset? = null
+        val asset: UpdateAsset? = null,
+        /**
+         * 是否「同版本号修复版」：远端 versionName 与本机相同，仅 versionCode 更大。
+         *
+         * 用弹窗文案区分两种情况：
+         *  - false（常规升级）：标题「发现新版本 v1.0.8」
+         *  - true（同版本号重发）：标题「v1.0.7 有修复更新」
+         * 否则用户看到「新版本 v1.0.7」而自己当前就是 1.0.7，会以为装错了。
+         */
+        val sameVersionPatch: Boolean = false
     ) : UpdateCheckUiState
 
     /** 正在下载更新包（关闭弹窗不中断，重开可见进度）。 */
@@ -405,7 +414,7 @@ class SettingsViewModel @Inject constructor(
         const val MAX_LOG_LINES = 1200
 
         /** 正式包的 applicationId：只有它能应用内覆盖安装 GitHub Releases 里的包。 */
-        const val RELEASE_APPLICATION_ID = "com.nox"
+        const val RELEASE_APPLICATION_ID = "com.aimax"
         const val CALLS_PAGE_SIZE = 10
         const val STATS_PAGE_SIZE = 5
         /** 背景透明度停止拖动后的落盘延迟。 */
@@ -536,6 +545,13 @@ class SettingsViewModel @Inject constructor(
 
     private val _updateCheckState = MutableStateFlow<UpdateCheckUiState>(UpdateCheckUiState.Idle)
     val updateCheckState: StateFlow<UpdateCheckUiState> = _updateCheckState.asStateFlow()
+
+    /** 关于页「更新内容」卡片的数据源：全部历史版本，从新到旧。 */
+    private val _releaseNotes = MutableStateFlow<List<com.nox.feature.settings.data.remote.VersionUpdate>>(emptyList())
+    val releaseNotes: StateFlow<List<com.nox.feature.settings.data.remote.VersionUpdate>> = _releaseNotes.asStateFlow()
+
+    private val _releaseNotesLoading = MutableStateFlow(false)
+    val releaseNotesLoading: StateFlow<Boolean> = _releaseNotesLoading.asStateFlow()
 
     /**
      * 更新弹窗是否可见。与 [updateCheckState] 分开：下载中关掉弹窗只收起界面、不打断下载，
@@ -1811,6 +1827,22 @@ class SettingsViewModel @Inject constructor(
      * 检查更新。手动模式（关于页点击）不受开关与每日限制；自动模式（主页启动）
      * 需开关开启且当天未检测过，失败时静默（不弹错误窗），无论结果都记录当天已检。
      */
+    /**
+     * 加载全部历史版本供关于页「更新内容」卡片展示。
+     *
+     * 与 [checkUpdate] 分开：那条链路只关心「有没有比当前新的版本」，会把历史版本全部滤掉，
+     * 而关于页需要从新到旧的完整列表。失败时保持空列表，不弹错误弹窗。
+     */
+    fun loadReleaseNotes() {
+        if (_releaseNotesLoading.value) return
+        viewModelScope.launch {
+            _releaseNotesLoading.value = true
+            runCatching { updateCheckService.fetchAllReleases() }
+                .onSuccess { _releaseNotes.value = it }
+            _releaseNotesLoading.value = false
+        }
+    }
+
     fun checkUpdate(manual: Boolean) {
         val current = _updateCheckState.value
         // 下载中 / 安装包已就绪：不打断当前流程；手动点「版本」行只把弹窗重新亮出来，不重下
@@ -1825,7 +1857,11 @@ class SettingsViewModel @Inject constructor(
         }
         if (!manual) {
             if (!updateCheckSettingsRepository.autoCheckEnabled) return
-            if (updateCheckSettingsRepository.hasCheckedToday()) return
+            // 2026-11-29 改：原来这里有一道「今天已查过就跳过」（hasCheckedToday）。
+            // 它的实际效果是「每天最多查一次」：发布新版本当天，已经打开过 App 的人
+            // 当天再也收不到通知，要等第二天——而开关文案写的是「打开 App 时自动检测」。
+            // 现在改成每次进主页都查，改用「同一版本只弹一次」来避免骚扰：
+            // 检测本身不打扰用户（无新版本全程无感），只有弹窗需要去重。
         }
         viewModelScope.launch {
             // 手动检查显示「检测中」反馈；自动检查全程无感，仅检测到新版本才弹窗
@@ -1833,8 +1869,10 @@ class SettingsViewModel @Inject constructor(
                 _updateCheckVisible.value = true
                 _updateCheckState.value = UpdateCheckUiState.Checking
             }
+            val localVersionName = currentVersionName()
             val result = updateCheckService.checkForUpdate(
-                currentVersion = currentVersionName(),
+                currentVersion = localVersionName,
+                currentVersionCode = currentVersionCode(),
                 channel = updateCheckSettingsRepository.channel
             )
             _updateCheckState.value = when (result) {
@@ -1842,14 +1880,28 @@ class SettingsViewModel @Inject constructor(
                     if (manual) UpdateCheckUiState.UpToDate else UpdateCheckUiState.Idle
                 }
                 is UpdateCheckResult.NewVersion -> {
-                    _updateCheckVisible.value = true
+                    // 远端最新版的 versionName 与本机相同 → 这是同版本号修复版。
+                    val latestName = result.info.latestTag.removePrefix("v").substringBefore('-').substringBefore('+')
+                    val samePatch = latestName == localVersionName
+                    // 去重标记用「tag#versionCode」：同版本号可以重发（只改内容不升版本号），
+                    // 只看 tag 会把修复版也当成已提醒过而漏掉。versionCode 缺失时退回只看 tag。
+                    val remoteCode = result.info.updates.firstOrNull()?.versionCode
+                    val marker = if (remoteCode != null) "${result.info.latestTag}#$remoteCode" else result.info.latestTag
+                    val alreadyPrompted = !manual && updateCheckSettingsRepository.getPromptedMarker() == marker
+                    if (!alreadyPrompted) {
+                        _updateCheckVisible.value = true
+                        if (!manual) updateCheckSettingsRepository.markPrompted(marker)
+                    }
                     UpdateCheckUiState.NewVersion(
                         latestTag = result.info.latestTag,
                         changelog = result.info.changelog,
-                        asset = result.info.latestAsset
+                        asset = result.info.latestAsset,
+                        sameVersionPatch = samePatch
                     )
                 }
                 is UpdateCheckResult.Error -> {
+                    // 自动检查失败保持静默（避免每次启动弹错），但错误会写进
+                    // ~/.nox/update-info.json 的 error 字段，手动点「检查更新」时才弹窗。
                     if (manual) UpdateCheckUiState.Error(result.message) else UpdateCheckUiState.Idle
                 }
             }
@@ -1859,9 +1911,6 @@ class SettingsViewModel @Inject constructor(
                 channel = updateCheckSettingsRepository.channel,
                 result = result
             )
-            if (!manual) {
-                updateCheckSettingsRepository.markCheckedToday()
-            }
         }
     }
 
@@ -1893,10 +1942,11 @@ class SettingsViewModel @Inject constructor(
     private fun startDownload(target: UpdateCheckUiState.NewVersion) {
         val asset = target.asset
         if (asset == null) {
-            // Release 没挂 APK 资产（或资产命名不认识）：只能引导去浏览器下载
+            // Release 没挂 APK 资产 / 资产命名不认识 / 检查走了 atom 备用通道（不携带资产列表）。
+            // 这里必须和「文件本身不是 APK」用不同的文案：共用一条会把「被限流」误导成「下载坏了」。
             _updateCheckState.value = UpdateCheckUiState.DownloadFailed(
                 previous = target,
-                message = context.getString(R.string.about_update_verify_not_apk)
+                message = context.getString(R.string.about_update_no_asset)
             )
             return
         }
@@ -1912,7 +1962,7 @@ class SettingsViewModel @Inject constructor(
             val result = apkDownloader.download(
                 url = asset.url,
                 mirror = updateCheckSettingsRepository.downloadMirror,
-                fileName = "nox-${target.latestTag}.apk",
+                fileName = "aimax-${target.latestTag}.apk",
                 expectedSize = asset.size,
                 expectedSha256 = asset.sha256
             ) { downloaded, total ->
@@ -2016,6 +2066,22 @@ class SettingsViewModel @Inject constructor(
     private fun currentVersionName(): String = runCatching {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
     }.getOrDefault("unknown")
+
+    /**
+     * 本机 versionCode。用于「同版本号重发」的判定：
+     * versionName 相等时，远端 versionCode 更大才算有新版本。
+     *
+     * longVersionCode 从 API 28 起提供；minSdk 26 走 versionCode 回退（与 AboutSection 一致）。
+     */
+    private fun currentVersionCode(): Long? = runCatching {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+    }.getOrNull()
 
     /**
      * 判断日志行是否属于某个 MCP server：只认 MCP 组件写下的日志（tag 以 `Mcp` 开头，

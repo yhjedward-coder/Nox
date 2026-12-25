@@ -4,6 +4,7 @@ import android.provider.Settings
 import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,6 +28,9 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CircularProgressIndicator
@@ -98,8 +102,11 @@ import com.nox.feature.settings.presentation.component.SettingsRow
 import com.nox.feature.settings.presentation.component.openUrl
 import com.nox.feature.settings.presentation.component.settingsPageBackground
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.EyeOff
 import compose.icons.feathericons.Activity
 import compose.icons.feathericons.Book
+import compose.icons.feathericons.Download
+import compose.icons.feathericons.Share2
 import compose.icons.feathericons.BookOpen
 import compose.icons.feathericons.Trash2
 import compose.icons.feathericons.ChevronRight
@@ -163,7 +170,17 @@ internal fun PluginsSection(
     onOpenDetail: (InstalledPlugin) -> Unit,
     onToggleEnabled: (InstalledPlugin, Boolean) -> Unit,
     onShowStorePreview: (PluginStorePreview) -> Unit,
-    onOpenStoreDetail: (PluginStoreItem) -> Unit
+    onOpenStoreDetail: (PluginStoreItem) -> Unit,
+    /** 长按已安装插件：导出（share=false）或分享（share=true）安装包。 */
+    onExportPackage: ((InstalledPlugin, Boolean) -> Unit)? = null,
+    /** 被屏蔽的插件 id：这些插件不在列表里展示。 */
+    blockedIds: Set<String> = emptySet(),
+    /** 屏蔽 / 取消屏蔽插件。为 null 时长按菜单里不显示该项。 */
+    onSetBlocked: ((InstalledPlugin, Boolean) -> Unit)? = null,
+    /** 点「更新」按钮：直接走商店安装流程。 */
+    onUpdate: ((PluginStoreItem) -> Unit)? = null,
+    /** 按 id 屏蔽 / 取消屏蔽（商店条目可能未安装，拿不到 InstalledPlugin）。 */
+    onSetBlockedPluginId: ((String, Boolean) -> Unit)? = null
 ) {
     if (!loaded) return
 
@@ -171,6 +188,42 @@ internal fun PluginsSection(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val storeViewModel: PluginStoreViewModel = hiltViewModel()
     val storeState by storeViewModel.state.collectAsStateWithLifecycle()
+
+    // 已安装页点「更新」也会走 storeViewModel.install()，那条路径同样会产出 preview。
+    // 商店页有消费 preview 的 LaunchedEffect，这里没有的话预览永远不会弹，
+    // 表现为「点更新没反应」。补上同一段消费逻辑。
+    LaunchedEffect(storeState.preview) {
+        storeState.preview?.let { preview ->
+            onShowStorePreview(preview)
+            storeViewModel.consumePreview()
+        }
+    }
+    // 已安装页点「更新」走的是 storeViewModel.install()，它失败时把错误写进
+    // storeState.error。商店页有自己的错误渲染，已安装页没有——于是「点了没反应」。
+    // 这里把错误转成 Toast，保证任何失败都有反馈。
+    val updateErrorContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(storeState.error) {
+        val err = storeState.error ?: return@LaunchedEffect
+        // 只处理安装类错误（下载/无可用版本/预览失败），索引错误由商店页自己展示
+        if (err.code != com.nox.feature.plugin.presentation.PluginStoreErrorCode.DOWNLOAD_FAILED &&
+            err.code != com.nox.feature.plugin.presentation.PluginStoreErrorCode.NO_COMPATIBLE_RELEASE &&
+            err.code != com.nox.feature.plugin.presentation.PluginStoreErrorCode.PREVIEW_FAILED
+        ) return@LaunchedEffect
+        val msg = buildString {
+            append(
+                when (err.code) {
+                    com.nox.feature.plugin.presentation.PluginStoreErrorCode.NO_COMPATIBLE_RELEASE ->
+                        "未找到可安装的版本"
+                    com.nox.feature.plugin.presentation.PluginStoreErrorCode.DOWNLOAD_FAILED ->
+                        "下载失败"
+                    else -> "安装包校验失败"
+                }
+            )
+            err.detail?.takeIf { it.isNotBlank() }?.let { append("：").append(it) }
+        }
+        android.widget.Toast.makeText(updateErrorContext, msg, android.widget.Toast.LENGTH_LONG).show()
+        com.nox.core.util.FileLogger.w("PluginUpdate", "install error: $msg")
+    }
     val pageCount = if (devMode) 3 else 2
     val installedListState = rememberLazyListState()
     val devListState = rememberLazyListState()
@@ -207,7 +260,14 @@ internal fun PluginsSection(
                             storeViewModel.refresh()
                         },
                         onOpenDetail = onOpenDetail,
-                        onToggleEnabled = onToggleEnabled
+                        onToggleEnabled = onToggleEnabled,
+                        onExportPackage = onExportPackage,
+                        blockedIds = blockedIds,
+                        onSetBlocked = onSetBlocked,
+                        // 直接调商店 VM 的 install()：它会走完整流程
+                        // （探测线路 → 下载 → 预览校验 → 确认框 → 安装）。
+                        // 已安装页与商店页共用同一条路径，避免两套安装逻辑分叉。
+                        onUpdate = { item -> storeViewModel.install(item) }
                     )
                     pageCount == 3 && page == 1 -> DevPluginsPage(
                         projects = devProjects,
@@ -223,7 +283,11 @@ internal fun PluginsSection(
                     else -> PluginStorePage(
                         onShowPreview = onShowStorePreview,
                         onOpenDetail = onOpenStoreDetail,
-                        viewModel = storeViewModel
+                        viewModel = storeViewModel,
+                        blockedIds = blockedIds,
+                        // 商店页的条目可能尚未安装，拿不到 InstalledPlugin，
+                        // 因此这里直接把 id 交给调用方（它自己查名字做提示）。
+                        onSetBlocked = onSetBlockedPluginId
                     )
                 }
             }
@@ -258,14 +322,28 @@ private fun InstalledPluginsPage(
     refreshing: Boolean,
     onRefresh: () -> Unit,
     onOpenDetail: (InstalledPlugin) -> Unit,
-    onToggleEnabled: (InstalledPlugin, Boolean) -> Unit
+    onToggleEnabled: (InstalledPlugin, Boolean) -> Unit,
+    /** 长按插件：导出/分享安装包。为 null 时不启用长按。 */
+    onExportPackage: ((InstalledPlugin, Boolean) -> Unit)? = null,
+    /** 被屏蔽的插件 id：这些插件不在列表里展示。 */
+    blockedIds: Set<String> = emptySet(),
+    /** 屏蔽 / 取消屏蔽。为 null 时菜单里不显示该项。 */
+    onSetBlocked: ((InstalledPlugin, Boolean) -> Unit)? = null,
+    /** 点「更新」按钮：直接走商店安装流程。 */
+    onUpdate: ((PluginStoreItem) -> Unit)? = null
 ) {
-    val filteredPlugins = remember(plugins, searchQuery, languageTag) {
+    // 长按选中的插件，用于弹操作菜单
+    var menuPlugin by remember { mutableStateOf<InstalledPlugin?>(null) }
+    // 屏蔽在过滤之前做：搜索也不应该把屏蔽掉的插件翻出来。
+    val visiblePlugins = remember(plugins, blockedIds) {
+        if (blockedIds.isEmpty()) plugins else plugins.filterNot { it.id in blockedIds }
+    }
+    val filteredPlugins = remember(visiblePlugins, searchQuery, languageTag) {
         val query = searchQuery.trim().lowercase()
         if (query.isEmpty()) {
-            plugins
+            visiblePlugins
         } else {
-            plugins.filter { plugin ->
+            visiblePlugins.filter { plugin ->
                 plugin.displayName(languageTag).lowercase().contains(query) ||
                     plugin.id.lowercase().contains(query) ||
                     plugin.manifest?.publisher?.lowercase()?.contains(query) == true ||
@@ -308,7 +386,7 @@ private fun InstalledPluginsPage(
                 }
             }
 
-            if (filteredPlugins.isEmpty() && plugins.isNotEmpty()) {
+            if (filteredPlugins.isEmpty() && visiblePlugins.isNotEmpty()) {
                 item(key = "search-empty", contentType = "empty") {
                     PluginSearchEmptyState()
                 }
@@ -328,11 +406,106 @@ private fun InstalledPluginsPage(
                             languageTag = languageTag,
                             update = updates[plugin.id],
                             onToggleEnabled = { onToggleEnabled(plugin, it) },
-                            onClick = { onOpenDetail(plugin) }
+                            onClick = { onOpenDetail(plugin) },
+                            onLongClick = if (onExportPackage != null) {
+                                { menuPlugin = plugin }
+                            } else {
+                                null
+                            },
+                            onUpdate = onUpdate
                         )
                     }
                 }
             }
+        }
+    }
+
+    // 长按已安装插件：导出/分享安装包（只打 installed 目录，不含用户数据）
+    menuPlugin?.let { plugin ->
+        com.nox.core.ui.AdaptiveModalBottomSheet(
+            onDismissRequest = { menuPlugin = null },
+            sheetState = androidx.compose.material3.rememberModalBottomSheetState(),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = Spacing.xl)
+            ) {
+                Text(
+                    text = plugin.displayName(languageTag),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(horizontal = Spacing.lg)
+                        .padding(bottom = Spacing.md)
+                )
+                InstalledPluginMenuRow(
+                    icon = FeatherIcons.Download,
+                    label = stringResource(R.string.plugin_menu_export),
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        menuPlugin = null
+                        onExportPackage?.invoke(plugin, false)
+                    }
+                )
+                InstalledPluginMenuRow(
+                    icon = FeatherIcons.Share2,
+                    label = stringResource(R.string.plugin_menu_share),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    onClick = {
+                        menuPlugin = null
+                        onExportPackage?.invoke(plugin, true)
+                    }
+                )
+                if (onSetBlocked != null) {
+                    InstalledPluginMenuRow(
+                        icon = FeatherIcons.EyeOff,
+                        label = stringResource(R.string.plugin_menu_block),
+                        tint = MaterialTheme.colorScheme.error,
+                        onClick = {
+                            menuPlugin = null
+                            onSetBlocked(plugin, true)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 已安装插件操作菜单的单行：图标 + 文字。 */
+@Composable
+private fun InstalledPluginMenuRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit
+) {
+    androidx.compose.material3.Surface(
+        onClick = onClick,
+        color = androidx.compose.ui.graphics.Color.Transparent
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(Spacing.md))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
         }
     }
 }
@@ -341,11 +514,15 @@ private fun InstalledPluginsPage(
 private fun PluginStorePage(
     onShowPreview: (PluginStorePreview) -> Unit,
     onOpenDetail: (PluginStoreItem) -> Unit,
-    viewModel: PluginStoreViewModel
+    viewModel: PluginStoreViewModel,
+    blockedIds: Set<String> = emptySet(),
+    onSetBlocked: ((String, Boolean) -> Unit)? = null
 ) {
     PluginStoreSection(
         onShowPreview = onShowPreview,
         onOpenDetail = onOpenDetail,
+        blockedIds = blockedIds,
+        onSetBlocked = onSetBlocked,
         viewModel = viewModel
     )
 }
@@ -387,7 +564,10 @@ private fun PluginRow(
     languageTag: String,
     update: PluginStoreItem?,
     onToggleEnabled: (Boolean) -> Unit,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    /** 点「更新」按钮：直接走商店的安装流程。为 null 时只显示不可点的标签。 */
+    onUpdate: ((PluginStoreItem) -> Unit)? = null
 ) {
     val version = plugin.manifest?.version?.toString() ?: plugin.record.version
     val publisher = plugin.manifest?.publisher
@@ -396,7 +576,10 @@ private fun PluginRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(horizontal = Spacing.lg, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -465,7 +648,26 @@ private fun PluginRow(
                         backgroundColor = MaterialTheme.colorScheme.tertiaryContainer
                     )
                 }
-                if (update != null) {
+                if (update != null && onUpdate != null) {
+                    // 「可更新」原来是纯提示，用户得自己去商店找同一个插件。
+                    // 现在做成可点按钮，直接走商店页那套完整安装流程（含确认框、进度）。
+                    androidx.compose.material3.Surface(
+                        onClick = {
+                            android.util.Log.w("PluginUpdate", "tap update ${update.plugin.id} v${update.plugin.version}")
+                            onUpdate(update)
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = stringResource(R.string.plugins_update_action),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                } else if (update != null) {
                     McpPill(
                         text = stringResource(R.string.plugins_update_available),
                         textColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1121,9 +1323,16 @@ internal fun PluginSettingsSheet(
     onAddIndexSource: suspend (String) -> Boolean,
     onRemoveIndexSource: suspend (String) -> Boolean,
     onSetDevMode: (Boolean) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /** 抽屉插件入口（用于「抽屉显示」开关列表）；为 null 时不展示该分区。 */
+    drawerEntries: List<com.nox.feature.plugin.domain.PluginUiEntry> = emptyList(),
+    hiddenEntryKeys: Set<String> = emptySet(),
+    onToggleEntryVisible: ((com.nox.feature.plugin.domain.PluginUiEntry, Boolean) -> Unit)? = null,
+    onToggleMoreRow: ((Boolean) -> Unit)? = null,
+    pluginLanguageTag: String = ""
 ) {
     val sheetState = rememberModalBottomSheetState()
+
     AdaptiveModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1132,8 +1341,10 @@ internal fun PluginSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                // imePadding 必须在 verticalScroll 之前：放在滚动内容内部时，键盘弹出只抬高
+                // 内容底部内边距，滚动容器自身高度不变，聚焦的输入框仍被键盘遮住。
                 .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = Spacing.lg)
                 .padding(bottom = Spacing.xl)
         ) {
@@ -1157,6 +1368,16 @@ internal fun PluginSettingsSheet(
                 devRootPath = devRootPath,
                 onSetDevMode = onSetDevMode
             )
+            if (drawerEntries.isNotEmpty() && onToggleEntryVisible != null) {
+                Spacer(modifier = Modifier.height(Spacing.md))
+                PluginDrawerVisibilitySection(
+                    entries = drawerEntries,
+                    hiddenKeys = hiddenEntryKeys,
+                    languageTag = pluginLanguageTag,
+                    onToggle = onToggleEntryVisible,
+                    onToggleMoreRow = onToggleMoreRow
+                )
+            }
         }
     }
 }
@@ -1178,6 +1399,10 @@ private fun PluginIndexSettingsSection(
     }
     var draft by rememberSaveable { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
+    // 输入框聚焦时把它滚到可见区：键盘弹出后仅靠 imePadding 只保证面板不越过键盘，
+    // 但滚动位置不会自动跟随焦点，靠底部的输入框仍可能落在视口外。
+    val addFieldRequester = remember { BringIntoViewRequester() }
+    val addFieldScope = rememberCoroutineScope()
 
     SettingsGroup {
         Column(
@@ -1244,6 +1469,14 @@ private fun PluginIndexSettingsSection(
                 placeholder = "https://example.com/index.json",
                 singleLine = true,
                 enabled = !adding,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bringIntoViewRequester(addFieldRequester)
+                    .onFocusChanged { state ->
+                        if (state.isFocused) {
+                            addFieldScope.launch { addFieldRequester.bringIntoView() }
+                        }
+                    },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
             )
             Button(
@@ -1307,6 +1540,91 @@ private fun PluginIndexSettingsSection(
         }
     }
 }
+
+@Composable
+private fun PluginDrawerVisibilitySection(
+    entries: List<com.nox.feature.plugin.domain.PluginUiEntry>,
+    hiddenKeys: Set<String>,
+    languageTag: String,
+    onToggle: (com.nox.feature.plugin.domain.PluginUiEntry, Boolean) -> Unit,
+    onToggleMoreRow: ((Boolean) -> Unit)? = null
+) {
+    Column {
+        Text(
+            text = stringResource(R.string.plugins_drawer_visibility_title),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = Spacing.sm)
+        )
+        Text(
+            text = stringResource(R.string.plugins_drawer_visibility_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = Spacing.sm)
+        )
+        SettingsGroup {
+            entries.forEachIndexed { index, entry ->
+                if (index > 0) SettingsDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.lg, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.title.resolve(languageTag),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (entry.pluginId.isNotBlank()) {
+                            Text(
+                                text = entry.pluginId,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    AppSwitch(
+                        checked = entry.key !in hiddenKeys,
+                        onCheckedChange = { onToggle(entry, it) }
+                    )
+                }
+            }
+            // 「更多插件」固定行也受开关控制；它是进插件管理的唯一入口，
+            // 关掉后仍可从设置里回来，不会把自己锁死。
+            if (onToggleMoreRow != null) {
+                if (entries.isNotEmpty()) SettingsDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = Spacing.lg, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.chat_drawer_more_plugins),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.plugins_drawer_more_row_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    AppSwitch(
+                        checked = MORE_PLUGINS_ROW_KEY !in hiddenKeys,
+                        onCheckedChange = onToggleMoreRow
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 「更多插件」固定行在可见性集合里的 key；与插件入口的 `pluginId:localId` 不冲突。 */
+internal const val MORE_PLUGINS_ROW_KEY = "\u0000more-plugins-row"
 
 @Composable
 private fun PluginDeveloperSection(

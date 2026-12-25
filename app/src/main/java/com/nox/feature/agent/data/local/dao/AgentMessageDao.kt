@@ -168,6 +168,36 @@ interface AgentMessageDao {
         interruptedContent: String
     ): Int
 
+    /**
+     * 只收尾指定会话里的「执行中」工具行。
+     *
+     * 运行中每一轮都可能产生占位行，进程没重启时全局冷启动清理不会跑；
+     * 进会话时用它按会话判断「这一轮是否真的还在跑」，不跑就立即收尾。
+     */
+    @Query(
+        "UPDATE agent_messages SET content = :interruptedContent, isError = 1 " +
+            "WHERE sessionId = :sessionId AND role = :toolRole AND content LIKE :pendingPrefix"
+    )
+    suspend fun markSessionPendingToolsInterrupted(
+        sessionId: String,
+        toolRole: String,
+        pendingPrefix: String,
+        interruptedContent: String
+    ): Int
+
+    /** 该会话里是否还有「执行中」占位行（以任一前缀开头）。 */
+    @Query(
+        "SELECT COUNT(*) FROM agent_messages " +
+            "WHERE sessionId = :sessionId AND role = :toolRole " +
+            "AND (content LIKE :prefix1 OR content LIKE :prefix2)"
+    )
+    suspend fun countPendingTools(
+        sessionId: String,
+        toolRole: String,
+        prefix1: String,
+        prefix2: String
+    ): Int
+
     @Query("SELECT * FROM agent_messages WHERE content LIKE '%' || :query || '%' ORDER BY timestamp ASC")
     suspend fun searchMessages(query: String): List<AgentMessageEntity>
 
@@ -263,6 +293,19 @@ interface AgentMessageDao {
         """
     )
     fun getSessionMessageCountsFlow(): Flow<List<SessionMessageCount>>
+
+    /**
+     * 会话的「轮数」：用户真正发起的对话次数。
+     *
+     * 排除压缩锚点与摘要（它们也是 USER 角色，但属于内部产物），
+     * 否则每压缩一次就会多算一轮。
+     */
+    @Query(
+        "SELECT COUNT(*) FROM agent_messages " +
+            "WHERE sessionId = :sessionId AND role = 'USER' " +
+            "AND isCompactionMarker = 0 AND isContextSummary = 0"
+    )
+    suspend fun getUserTurnCount(sessionId: String): Int
 
     /** 指定会话中时间戳不早于 [timestamp] 的消息条数（含并列时间戳），供定位时确定所需分页上限。 */
     @Query("SELECT COUNT(*) FROM agent_messages WHERE sessionId = :sessionId AND timestamp >= :timestamp")

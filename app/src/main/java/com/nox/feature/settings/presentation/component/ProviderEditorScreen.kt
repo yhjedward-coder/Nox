@@ -1,5 +1,9 @@
 package com.nox.feature.settings.presentation.component
 
+// ui-tokens-exempt: 存量文件，字号尚未迁移到 PanelTokens（10 处）。
+// 迁移时按界面的信息密度选择令牌档位，不要机械替换成最小值；
+// 迁移完成前本文件不参与 UI 门禁检查。
+
 import com.nox.feature.onboarding.domain.OnboardingStep
 import com.nox.feature.onboarding.presentation.onboardingTarget
 import androidx.activity.compose.BackHandler
@@ -129,6 +133,7 @@ import com.nox.feature.settings.data.remote.ModelTestResult
 import com.nox.feature.settings.domain.model.AIProviderConfig
 import com.nox.feature.settings.domain.model.KeyRotationStrategy
 import com.nox.feature.settings.domain.model.ModelMetadata
+import com.nox.feature.settings.domain.model.MAX_KEY_NOTE_LENGTH
 import com.nox.feature.settings.domain.model.MAX_KEY_WEIGHT
 import com.nox.feature.settings.domain.model.ProviderKey
 import com.nox.feature.settings.domain.model.ProviderType
@@ -2369,9 +2374,6 @@ private fun ProviderKeysPage(
 /** Key 列表前的固定项数量：一个分组小标题。拖拽回调下标需减去它才能映射到 Key 下标。 */
 private const val PROVIDER_KEYS_LEADING_ITEMS = 1
 
-/** 备注长度上限：只为区分账号，过长会撑坏列表标题。 */
-private const val MAX_KEY_NOTE_CHARS = 24
-
 /**
  * Key 备注编辑弹窗。
  *
@@ -2393,9 +2395,10 @@ private fun KeyNoteDialog(
             Column {
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { if (it.length <= MAX_KEY_NOTE_CHARS) text = it },
+                    onValueChange = { text = it.take(MAX_KEY_NOTE_LENGTH) },
                     singleLine = true,
                     placeholder = { Text(stringResource(R.string.provider_key_note_hint)) },
+                    supportingText = { Text("${text.length}/$MAX_KEY_NOTE_LENGTH") },
                     colors = dialogTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
                 )

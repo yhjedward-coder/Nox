@@ -180,13 +180,13 @@ class AgentResultOverlayService : Service() {
         actions.addView(
             iconButton(CopyGlyphView(this)) {
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                clipboard?.setPrimaryClip(ClipData.newPlainText("Nox", detail))
+                clipboard?.setPrimaryClip(ClipData.newPlainText("AiMax", detail))
                 Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show()
             },
             LinearLayout.LayoutParams(dp(48), dp(48))
         )
         actions.addView(pillButton("完成", filled = false) { stopSelf() }, weighted())
-        actions.addView(pillButton("回到 Nox", filled = true) {
+        actions.addView(pillButton("回到 AiMax", filled = true) {
             stopSelf()
             val open = Intent(this, MainActivity::class.java).apply {
                 addFlags(
@@ -359,7 +359,7 @@ class AgentResultOverlayService : Service() {
         }
         return builder
             .setContentTitle(getString(R.string.agent_result_overlay_channel_title))
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(com.nox.feature.settings.data.repository.AppIconManager.smallIconRes(applicationContext))
             .setContentIntent(open)
             .setOngoing(true)
             .build()

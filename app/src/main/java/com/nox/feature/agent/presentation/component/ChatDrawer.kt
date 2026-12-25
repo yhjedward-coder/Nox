@@ -58,7 +58,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import com.nox.core.ui.AppTextField
 import com.nox.core.ui.dialogTextFieldColors
-import com.nox.feature.agent.data.local.SessionGroupCollapseStore
 import com.nox.feature.onboarding.domain.OnboardingStep
 import com.nox.feature.onboarding.presentation.onboardingTarget
 import androidx.compose.runtime.Composable
@@ -114,6 +113,9 @@ import com.nox.core.ui.ChevronRotationStyle
 import com.nox.core.ui.ExpandableChevronIcon
 import com.nox.core.ui.containerOsLogo
 import compose.icons.FeatherIcons
+import compose.icons.feathericons.Share2
+import compose.icons.feathericons.EyeOff
+import compose.icons.feathericons.MoreHorizontal
 import compose.icons.feathericons.ChevronDown
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.CheckSquare
@@ -150,6 +152,7 @@ import com.nox.feature.plugin.dsl.pluginIconTint
  * Tab0 为根会话列表，带子代理的会话行可就地展开；Tab1 为当前工作区的文件树。
  */
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 fun ChatDrawerContent(
     sessions: List<ChatSession>,
     currentSessionId: String?,
@@ -162,6 +165,15 @@ fun ChatDrawerContent(
     sessionPluginEntries: List<com.nox.feature.plugin.domain.PluginUiEntry> = emptyList(),
     pluginLanguageTag: String = "",
     onPluginEntry: (com.nox.feature.plugin.domain.PluginUiEntry) -> Unit = {},
+    /** 长按插件入口：弹菜单（导出/分享安装包、从抽屉隐藏）。 */
+    onExportPluginPackage: ((com.nox.feature.plugin.domain.PluginUiEntry) -> Unit)? = null,
+    onSharePluginPackage: ((com.nox.feature.plugin.domain.PluginUiEntry) -> Unit)? = null,
+    /** 长按菜单里「从抽屉隐藏」的回调；为 null 时不展示该项。 */
+    onHidePluginEntry: ((com.nox.feature.plugin.domain.PluginUiEntry) -> Unit)? = null,
+    /** 隐藏/显示抽屉里的「更多插件」固定行。 */
+    onHideMorePluginsRow: (() -> Unit)? = null,
+    /** 「更多插件」固定行是否显示（由插件设置里的开关控制）。 */
+    morePluginsRowVisible: Boolean = true,
     onSessionPluginEntry: (ChatSession, com.nox.feature.plugin.domain.PluginUiEntry) -> Unit = { _, _ -> },
     onDeleteSessions: ((Set<String>) -> Unit)? = null,
     onRename: (ChatSession, String) -> Unit,
@@ -190,6 +202,8 @@ fun ChatDrawerContent(
     onOpenExternal: (String) -> Unit = {},
     onNavigateToBrowser: (() -> Unit)? = null,
     onNavigateToSettings: () -> Unit,
+    /** 抽屉里「更多插件」的出口；为 null 时不展示这一行。 */
+    onNavigateToPlugins: (() -> Unit)? = null,
     onNavigateToRoles: (() -> Unit)? = null,
     searchQuery: String,
     searchState: ChatSearchState,
@@ -207,6 +221,10 @@ fun ChatDrawerContent(
     var pendingDelete by remember { mutableStateOf<ChatSession?>(null) }
     var pendingRename by remember { mutableStateOf<ChatSession?>(null) }
     var menuSession by remember { mutableStateOf<ChatSession?>(null) }
+    // 长按插件入口后的操作菜单
+    var menuPluginEntry by remember {
+        mutableStateOf<com.nox.feature.plugin.domain.PluginUiEntry?>(null)
+    }
     val listState = rememberLazyListState()
 
     BackHandler(enabled = isSelectionMode) {
@@ -393,6 +411,46 @@ fun ChatDrawerContent(
         }
 
         CompactTypography(0.9f) {
+        // 插件入口在前、应用功能（角色/浏览器/设置）在后：用户最常点的是插件入口，
+        // 放在上方可减少一次滚动；应用功能固定在最底部作为出口。
+        if (pluginEntries.isNotEmpty()) {
+            // 插件标题与上方会话列表拉开距离：会话列表可滚动，标题贴在它下面显得拥挤。
+            SettingsGroupHeader(
+                text = stringResource(R.string.chat_drawer_plugin_section),
+                topPadding = 40.dp
+            )
+            SettingsGroup {
+                pluginEntries.forEachIndexed { index, entry ->
+                    if (index > 0) SettingsDivider()
+                    SettingsRow(
+                        icon = com.nox.feature.plugin.presentation.pluginPageIcon(entry.icon),
+                        // 副标题标出来源插件，与截图里 Beta 版的信息层级保持一致
+                        subtitle = entry.pluginId.takeIf { it.isNotBlank() }
+                            ?.let { stringResource(R.string.chat_drawer_plugin_source, it) },
+                        title = entry.title.resolve(pluginLanguageTag),
+                        // 长按弹菜单：导出/分享安装包、从抽屉隐藏。
+                        // 用 SettingsRow 自己的 onLongClick，不从外部叠 combinedClickable：
+                        // 抽屉外层有 CompactTypography(0.9f) 改了 LocalDensity，
+                        // 外部挂的 combinedClickable 长按判定会失效。
+                        iconBackground = true,
+                        onClick = { onPluginEntry(entry) },
+                        onLongClick = { menuPluginEntry = entry }
+                    )
+                }
+                if (onNavigateToPlugins != null && morePluginsRowVisible) {
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = FeatherIcons.MoreHorizontal,
+                        title = stringResource(R.string.chat_drawer_more_plugins),
+                        onClick = onNavigateToPlugins,
+                        iconBackground = true
+                    )
+                }
+            }
+            // 插件区与下方应用功能区的间距：原为 md(12dp)，观感偏空，减半。
+            Spacer(Modifier.height(6.dp))
+        }
+
         SettingsGroup {
             if (onNavigateToRoles != null) {
                 SettingsRow(
@@ -419,14 +477,6 @@ fun ChatDrawerContent(
                 iconBackground = true,
                 modifier = Modifier.onboardingTarget(OnboardingStep.ENTER_SETTINGS)
             )
-            pluginEntries.forEach { entry ->
-                SettingsDivider()
-                SettingsRow(
-                    icon = com.nox.feature.plugin.presentation.pluginPageIcon(entry.icon),
-                    title = entry.title.resolve(pluginLanguageTag),
-                    onClick = { onPluginEntry(entry) }
-                )
-            }
         }
         }
     }
@@ -467,6 +517,64 @@ fun ChatDrawerContent(
                 TextButton(onClick = { pendingDelete = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
+    }
+
+    menuPluginEntry?.let { entry ->
+        AdaptiveModalBottomSheet(
+            onDismissRequest = { menuPluginEntry = null },
+            sheetState = rememberModalBottomSheetState(),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = Spacing.xl)
+            ) {
+                Text(
+                    text = entry.title.resolve(pluginLanguageTag),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(horizontal = Spacing.lg)
+                        .padding(bottom = Spacing.md)
+                )
+                if (onExportPluginPackage != null) {
+                    SheetActionRow(
+                        icon = FeatherIcons.Download,
+                        label = stringResource(R.string.plugin_menu_export),
+                        tint = MaterialTheme.colorScheme.primary,
+                        onClick = {
+                            menuPluginEntry = null
+                            onExportPluginPackage(entry)
+                        }
+                    )
+                }
+                if (onSharePluginPackage != null) {
+                    SheetActionRow(
+                        icon = FeatherIcons.Share2,
+                        label = stringResource(R.string.plugin_menu_share),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        onClick = {
+                            menuPluginEntry = null
+                            onSharePluginPackage(entry)
+                        }
+                    )
+                }
+                if (onHidePluginEntry != null) {
+                    SheetActionRow(
+                        icon = FeatherIcons.EyeOff,
+                        label = stringResource(R.string.plugin_menu_hide),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        onClick = {
+                            menuPluginEntry = null
+                            onHidePluginEntry(entry)
+                        }
+                    )
+                }
+            }
+        }
     }
 
     menuSession?.let { session ->
@@ -644,12 +752,30 @@ private fun SessionListContent(
     // 被折叠的分组：记住 groupKey 而不是下标，会话增减时不会错位为另一组。
     // 用 SharedPreferences 持久化而不是 rememberSaveable：后者只在配置变更/系统回收
     // 进程时靠 savedInstanceState 恢复，用户主动关掉 App 再打开就回到全部展开。
+    // fork 与上游各自实现过同一功能，prefs 文件同名（session_group_collapse）但键名
+    // 不同（fork: collapsed_group_keys，上游: collapsed_groups）：读时取两键并集、
+    // 写时两键同写，升级后任一边的旧折叠状态都不丢，展开后也不会被另一旧键复活。
+    // 这里直接读写 prefs、不经 SessionGroupCollapseStore：该类两边 add/add 的接口
+    // 尚在合并（collapsedGroupKeys() vs collapsed()），抽屉不依赖其签名。
     val drawerContext = LocalContext.current
-    val collapseStore = remember { SessionGroupCollapseStore(drawerContext.applicationContext) }
-    var collapsedGroups by remember { mutableStateOf(collapseStore.collapsedGroupKeys()) }
+    val collapsePrefs = remember {
+        drawerContext.applicationContext.getSharedPreferences(
+            "session_group_collapse", android.content.Context.MODE_PRIVATE
+        )
+    }
+    var collapsedGroups by remember {
+        mutableStateOf(
+            (collapsePrefs.getStringSet("collapsed_group_keys", null)?.toSet() ?: emptySet()) +
+                (collapsePrefs.getStringSet("collapsed_groups", null)?.toSet() ?: emptySet())
+        )
+    }
     fun persistCollapsed(next: Set<String>) {
         collapsedGroups = next
-        collapseStore.save(next)
+        // 每次点击立即落盘，不等退出页面；传副本，SharedPreferences 禁止复用已存实例。
+        collapsePrefs.edit()
+            .putStringSet("collapsed_group_keys", HashSet(next))
+            .putStringSet("collapsed_groups", HashSet(next))
+            .apply()
     }
     val groups = remember(sessions) {
         val now = System.currentTimeMillis()
@@ -1480,7 +1606,7 @@ private val FILE_TREE_ROW_OVERHEAD = 68.dp
 
 
 /**
- * 会话行长按弹出的功能菜单：置顶 / 重命名 / 导出 / 删除。底部 sheet 样式参照 git 分支的 RefActionSheet。
+ * 会话行长按弹出的功能菜单：置顶 / 重命名 / 导出 / 删除。底部 sheet 与 git 分支的 RefActionSheet 保持同一套样式。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

@@ -92,7 +92,8 @@ class ProjectToolsRepository @Inject constructor(
             FileLogger.w(TAG, "读取 tools.json 失败: ${it.message}")
             emptyList()
         }
-        // 只保留当前仍在启用状态、且真实存在的插件工具
+        // 只保留当前仍在启用状态、且真实存在的插件工具；插件卸载/禁用后
+        // tools.json 里的条目会变成永远点不动的幽灵工具，必须对账剔除。
         val activeKeys = runCatching {
             pluginManager.activeWorkspaceTools().map { it.key }.toSet()
         }.getOrElse {
@@ -104,15 +105,16 @@ class ProjectToolsRepository @Inject constructor(
             _tools.value = loaded
             return@withContext
         }
-        val pruned = loaded.filter { it.toolKey in activeKeys }
-        _tools.value = pruned
-        if (pruned.size != loaded.size) {
-            FileLogger.i(TAG, "清理已失效的工具 ${loaded.size - pruned.size} 个")
-            runCatching {
-                file.writeText(json.encodeToString(ProjectToolsFile(pruned)))
-            }.onFailure {
-                FileLogger.w(TAG, "回写清理后的 tools.json 失败", it)
-            }
+        val kept = loaded.filter { it.toolKey in activeKeys }
+        // 先更新内存态再回写：回写失败时界面也不该继续显示已失效的工具
+        _tools.value = kept
+        if (kept.size != loaded.size) {
+            FileLogger.i(
+                TAG,
+                "对账移除 ${loaded.size - kept.size} 个失效工具: " +
+                    loaded.filterNot { it.toolKey in activeKeys }.joinToString { it.toolKey }
+            )
+            save(kept)
         }
     }
 

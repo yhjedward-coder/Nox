@@ -1,6 +1,12 @@
 package com.nox.feature.agent.presentation.component
 
+// ui-tokens-exempt: 存量文件，字号尚未迁移到 PanelTokens（1 处）。
+// 迁移时按界面的信息密度选择令牌档位，不要机械替换成最小值；
+// 迁移完成前本文件不参与 UI 门禁检查。
+
 import android.content.ClipData
+import android.widget.Toast
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -41,7 +47,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -65,6 +73,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -93,6 +103,7 @@ import com.nox.R
 import com.nox.core.theme.Brand
 import com.nox.core.theme.Radius
 import com.nox.core.theme.Spacing
+import com.nox.core.ui.AnchorPopup
 import com.nox.core.theme.semanticColors
 import com.nox.core.ui.rememberImeBottomInset
 import com.nox.feature.onboarding.domain.OnboardingStep
@@ -123,6 +134,7 @@ import com.nox.feature.workspace.presentation.component.WorkspaceIconButton
 import com.nox.core.ui.ExpandableChevronIcon
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.AlertCircle
+import compose.icons.feathericons.Activity
 import compose.icons.feathericons.ArrowUp
 import compose.icons.feathericons.Box
 import compose.icons.feathericons.Check
@@ -135,6 +147,7 @@ import compose.icons.feathericons.Target
 import compose.icons.feathericons.X
 import compose.icons.feathericons.Maximize
 import compose.icons.feathericons.Minimize
+import compose.icons.feathericons.Mic
 import compose.icons.feathericons.Plus
 import compose.icons.feathericons.Square
 import compose.icons.feathericons.Shield
@@ -182,6 +195,11 @@ internal fun ChatInputBar(
     fastMode: Boolean = false,
     onFastModeChange: (Boolean) -> Unit = {},
     pendingAttachments: List<PendingUploadAttachment>,
+    /** 剪贴板里有图片时显示一行提示，点一下直接把图插入附件。 */
+    clipboardImageAvailable: Boolean = false,
+    onPasteClipboardImage: (android.net.Uri) -> Unit = {},
+    /** 点提示条右侧的 × 时收起提示（不插入图片）。 */
+    onDismissClipboardHint: () -> Unit = {},
     onRemoveAttachment: (Int) -> Unit,
     canUploadFiles: Boolean,
     canUploadImages: Boolean,
@@ -201,6 +219,27 @@ internal fun ChatInputBar(
     onInterjectQueued: (String) -> Unit = {},
     tokenProgress: Float = 0f,
     tokenEstimated: Boolean = false,
+    /** 本次请求的输入 token 与预算，供上下文用量面板显示明细（与 [tokenProgress] 同源）。 */
+    contextInputTokens: Int = 0,
+    contextBudget: Int = 0,
+    /**
+     * 模型的**标称**上下文窗口（如 1M / 128K），仅用于面板展示分母。
+     *
+     * 必须直接传标称值，不能由 [contextBudget] 反推：预算 = 标称 − 输出预留，
+     * 而预留取决于模型配置的 outputTokens，反推不唯一。反推还容易写错方向
+     * （曾因循环从最小档位开始，1M 任务全被显示成 8K）。
+     */
+    contextWindow: Int = 0,
+    /** 自动压缩阈值百分比，面板里可调。 */
+    compactionThresholdPercent: Int = 85,
+    onCompactionThresholdChange: (Int) -> Unit = {},
+    /** 会话级用量明细（缓存命中 / TTFB / 失败重试等），由 ViewModel 聚合本地记录得到。 */
+    sessionStats: SessionStatsUi? = null,
+    /** 面板打开时拉一次最新统计：缓存为空时（新装的 App、未跑新轮次）就直接显示只有 0 的空面板。 */
+    onRefreshSessionStats: () -> Unit = {},
+    /** 正在压缩：面板里的按钮显示进行中。 */
+    isCompacting: Boolean = false,
+    onCompactContext: () -> Unit = {},
     /** 上下文用量弧的颜色；由 ChatInputBar 内部状态维护，长按发送键可改。 */
     contextArcColor: Color = DefaultContextArcColor,
     onSetContextArcColor: (Color) -> Unit = {},
@@ -231,6 +270,32 @@ internal fun ChatInputBar(
     val canSend = hasContent
     val context = LocalContext.current
     var showAttachmentSheet by remember { mutableStateOf(false) }
+    var showContextUsagePanel by remember { mutableStateOf(false) }
+    // 面板锚点：用量按钮在窗口中的矩形。浮层靠它决定往哪边弹、对齐到哪。
+    var usageAnchor by remember { mutableStateOf(androidx.compose.ui.unit.IntRect.Zero) }
+    if (showContextUsagePanel) {
+        // 每次打开都拉一次：统计缓存只在调用结束时刷新，冷启动或刚切会话时可能还是空的。
+        LaunchedEffect(Unit) { onRefreshSessionStats() }
+        // 用浮层而不是对话框：面板是「随手看一眼当前用量」的轻量信息，
+        // 弹对话框会压暗整个界面并强制走「关闭」按钮，点外部自然消失更顺手。
+        AnchorPopup(
+            anchor = usageAnchor,
+            onDismiss = { showContextUsagePanel = false }
+        ) {
+            ContextUsagePanel(
+                stats = sessionStats ?: SessionStatsUi(),
+                contextInputTokens = contextInputTokens,
+                contextBudget = contextBudget,
+                contextWindow = contextWindow,
+                contextEstimated = tokenEstimated,
+                thresholdPercent = compactionThresholdPercent,
+                onThresholdChange = onCompactionThresholdChange,
+                compacting = isCompacting,
+                canCompact = !isCompacting,
+                onCompact = onCompactContext
+            )
+        }
+    }
     var showFullScreenInput by remember { mutableStateOf(false) }
     // TextField 的 String 重载在整串替换时会保留旧 selection 下标（点快捷命令补全时光标会停在中间），
     // 这里自持 TextFieldValue：外部改值时把光标移到末尾。
@@ -538,6 +603,19 @@ internal fun ChatInputBar(
                     )
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
+                // 剪贴板里有图片时给一行提示：点一下直接作为附件插入，
+                // 省掉「+ → 选图片 → 在图库里找」三步。截图后系统会把 PNG
+                // 放进剪贴板，输入法只显示文字建议，拿不到二进制内容。
+                if (clipboardImageAvailable) {
+                    ClipboardImageHint(
+                        onClick = {
+                            clipboardImageUri(context)?.let { uri -> onPasteClipboardImage(uri) }
+                        },
+                        onDismiss = onDismissClipboardHint
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+
                 PendingAttachmentPreviewList(
                     attachments = pendingAttachments,
                     onRemoveAttachment = onRemoveAttachment
@@ -678,10 +756,24 @@ internal fun ChatInputBar(
                                 enabled = !isBusy
                             )
                         }
+                        // 上下文用量入口：紧跟推理档位文字，与左侧图标同间距。
+                        // 放在加权区内，靠左贴住档位；右侧 + 与发送键保持原有位置。
+                        Spacer(Modifier.width(Spacing.xs))
+                        ContextUsageIconButton(
+                            progress = tokenProgress,
+                            thresholdPercent = compactionThresholdPercent,
+                            enabled = true,
+                            onClick = { showContextUsagePanel = true },
+                            onBoundsChange = { usageAnchor = it }
+                        )
                     }
+                    // 运行中也允许添加附件：sendMessage 会把附件随队列消息一起提交（
+                    // enqueueAgentRequest 已接收 inputImages / inputAttachments），
+                    // 禁用只是拦住了入口，反而让「插队/排队补资料」变得不可用。
+                    // 语音输入不在应用内做：Android 没有标准 API 能让应用唤起输入法的语音键，
+                    // 而本机又没有可用的系统语音识别引擎。搜狗输入法自带的语音键识别后
+                    // 直接写入焦点输入框，效果更好且不依赖应用内实现。
                     UploadIconButton(
-                        // 生成中也能选附件：消息会进队列，附件先在输入区挂上，
-                        // 排队发送时一并带上。只锁输入框的发送语义，不锁附件选择。
                         enabled = true,
                         icon = FeatherIcons.Plus,
                         contentDescription = stringResource(R.string.chat_add_attachment),
@@ -706,6 +798,7 @@ internal fun ChatInputBar(
 
     if (showAttachmentSheet) {
         AttachmentSheet(
+            // 只受「该会话是否支持附件」约束，不受运行状态约束：AI 忙时也要能补传资料排队。
             canUploadFiles = canUploadFiles,
             canUploadImages = canUploadImages,
             onUploadFile = {
@@ -829,6 +922,77 @@ private fun FullScreenInputDialog(
                     )
                 )
             }
+        }
+    }
+}
+
+/**
+ * 上下文用量入口按钮（方案 6）。
+ *
+ * 与发送键外圈的蓝环分工：
+ * - 蓝环：始终表示「占用了多少」，是比例指示器，不承担预警；
+ * - 本按钮：实心渐变块，用颜色表示「该不该处理了」，同时是面板入口。
+ *
+ * 三态预警：正常蓝 → 接近阈值琥珀 → 达阈值红。
+ * 阈值由自动压缩设置决定，用户调整阈值后这里立即跟着变。
+ */
+@Composable
+internal fun ContextUsageIconButton(
+    progress: Float,
+    thresholdPercent: Int,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    /** 按钮在窗口中的矩形，供浮层定位。 */
+    onBoundsChange: (androidx.compose.ui.unit.IntRect) -> Unit = {}
+) {
+    val pct = (progress.coerceIn(0f, 1f) * 100)
+    // 达到阈值的 85% 即转琥珀，给用户留出「还来得及手动清理」的缓冲。
+    val colors = when {
+        pct >= thresholdPercent -> listOf(Color(0xFFEF4444), Color(0xFFDC2626))
+        pct >= thresholdPercent * 0.85f -> listOf(Color(0xFFF59E0B), Color(0xFFD97706))
+        else -> listOf(Color(0xFF2563EB), Color(0xFF1D4ED8))
+    }
+    val label = stringResource(
+        if (pct >= thresholdPercent) R.string.context_btn_warn
+        else R.string.context_btn_normal,
+        pct.toInt()
+    )
+    Box(
+        modifier = Modifier
+            // 外层：触摸区。保持 36dp 与旁边 IconButton 一致，点得中。
+            // 之前把可见方块和触摸区做成同一个 34dp 盒子，所以缩方块就得缩热区。
+            .size(36.dp)
+            .onGloballyPositioned { coords ->
+                val r = coords.boundsInWindow()
+                onBoundsChange(
+                    androidx.compose.ui.unit.IntRect(
+                        left = r.left.toInt(),
+                        top = r.top.toInt(),
+                        right = r.right.toInt(),
+                        bottom = r.bottom.toInt()
+                    )
+                )
+            }
+            .clickable(enabled = enabled, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center
+    ) {
+        // 内层：可见方块。18dp 等于相邻文件夹 / 立方体图标的可见字形。
+        // 上一版拿它们的 36dp 触摸区当基准，做出来是文件夹的 1.4 倍，
+        // 因为本按钮的蓝底就是全部可见面积、没有透明边距。
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(Brush.linearGradient(colors)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = FeatherIcons.Activity,
+                contentDescription = null,
+                tint = Color.White.copy(alpha = if (enabled) 1f else 0.5f),
+                modifier = Modifier.size(10.dp)
+            )
         }
     }
 }

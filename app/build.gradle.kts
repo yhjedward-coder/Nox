@@ -21,38 +21,64 @@ if (keystorePropertiesFile.exists()) {
 
 // gitVersionName 从 git tag 动态解析，彻底解决“发版时手改 build.gradle.kts 与 tag 双向不同步”问题。
 // 规则：
-//   1. 若当前 commit 刚好有 tag（如 v1.7.0 或 v1.7.0-rc1），直接提取为 "1.7.0" 或 "1.7.0-rc1"；
-//   2. 若当前 commit 比上个 tag 多了 N 个提交（如 v1.7.0-2-g04bc2fa），提取为 "1.7.0-dev.2+g04bc2fa"；
-//   3. 若无 git 环境或报错，fallback 到默认版本号 "1.7.0-dev"。
+//   1. 若当前 commit 刚好有 tag（如 v1.0.0 或 v1.0.0-rc1），直接提取为 "1.0.0" 或 "1.0.0-rc1"；
+//   2. 若当前 commit 比上个 tag 多了 N 个提交（如 v1.0.0-2-g04bc2fa），提取为 "1.0.0-dev.2+g04bc2fa"；
+//   3. 若无 git 环境或报错，fallback 到默认版本号 "1.0.0-dev"。
 // providers.exec 而非 Runtime.exec：配置缓存要求配置阶段的外部进程调用登记为 provider 输入，
 // 直接 fork 会让缓存条目被丢弃（external process started）。
+// 只匹配 v* 版本 tag。
+// 不加 --match 时 git describe 会取最近的任意 tag：本地有保护 tag
+// （pre-merge-upstream-b240c97）时，versionName 会变成
+// 1.0.0-dev-pre-merge-upstream-b240c97-10-gxxxx，产物名与版本号双双失真。
 val gitDescribeOutput = providers.exec {
     workingDir = rootProject.projectDir
-    commandLine("git", "describe", "--tags", "--always", "--dirty")
+    commandLine("git", "describe", "--tags", "--always", "--dirty", "--match", "v[0-9]*")
     isIgnoreExitValue = true
 }.standardOutput.asText
+
+// 构建日期（yyyyMMdd）。用于 versionName 的元数据段，格式如 1.0.0-dev.5+g04bc2fa.20261121。
+//
+// 为什么放在 '+' 之后：SemVer 规定 '+' 之后是构建元数据，不参与版本比较。
+// splitVersion() 里是 v.substringBefore('+')，所以带日期不会影响「是否有新版本」的判定。
+// 若放在 '-' 之后（如 1.0.0-20261121），按 SemVer 会小于 1.0.0，正式版发布后更新检测会失效。
+//
+// 取 git 提交日期而非机器当前时间：同一提交在任何机器、任何时间构建都得到相同值，
+// 这样 CI 与本地产物一致，也避免每次构建都让 BuildConfig 变化而打掉增量缓存。
+val buildDateOutput = providers.exec {
+    workingDir = rootProject.projectDir
+    commandLine("git", "log", "-1", "--format=%cd", "--date=format:%Y%m%d")
+    isIgnoreExitValue = true
+}.standardOutput.asText
+
+fun buildDate(): String = try {
+    buildDateOutput.get().trim().ifEmpty { "" }
+} catch (e: Exception) {
+    ""
+}
 
 fun gitVersionName(): String = try {
     val raw = gitDescribeOutput.get().trim()
     if (raw.startsWith("v")) {
         val version = raw.substring(1) // 去掉开头的 'v'
-        // 如 "1.7.0"、"1.7.0-rc1" 或 "1.7.0-2-g04bc2fa"
-        // 将 git describe 格式 "1.7.0-2-g04bc2fa" 转为规范语义化版本 "1.7.0-dev.2+g04bc2fa"
+        // 如 "1.0.0"、"1.0.0-rc1" 或 "1.0.0-2-g04bc2fa"
+        // 将 git describe 格式 "1.0.0-2-g04bc2fa" 转为规范语义化版本 "1.0.0-dev.2+g04bc2fa"
         val devRegex = Regex("""^(\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?)-(\d+)-g([0-9a-f]+)(.*)$""")
         val match = devRegex.matchEntire(version)
         if (match != null) {
             val (base, count, hash, dirty) = match.destructured
-            "$base-dev.$count+$hash$dirty"
+            "$base-dev.$count+$hash$dirty.${buildDate()}"
         } else {
-            version
+            // 当前 commit 正好有 tag：版本号本身已确定（如 1.0.0 或 1.0.0-20261121）。
+            // tag 里若已含 8 位日期就不再追加，避免出现 1.0.0-20261121.20261121。
+            if (version.contains(Regex("""\d{8}"""))) version else "$version+${buildDate()}"
         }
     } else if (raw.isNotEmpty()) {
-        "1.7.0-dev+$raw"
+        "1.0.0-dev+$raw.${buildDate()}"
     } else {
-        "1.7.0-dev"
+        "1.0.0-dev+${buildDate()}"
     }
 } catch (e: Exception) {
-    "1.7.0-dev"
+    "1.0.0-dev"
 }
 
 // versionCode 从 git 提交数自动生成：随每次提交单调递增，无需手动维护，
@@ -71,6 +97,14 @@ fun gitCommitCount(): Int = try {
     1
 }
 
+/** 本地调试用：`-PversionCodeOverride=14` 覆盖 git 提交数，便于反复覆盖安装。 */
+fun localVersionCodeOverride(): Int? =
+    (project.findProperty("versionCodeOverride") as String?)?.trim()?.toIntOrNull()
+
+/** 本地调试用：`-PversionNameOverride=1.0.0-dev` 覆盖 tag 推导结果。 */
+fun localVersionNameOverride(): String? =
+    (project.findProperty("versionNameOverride") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+
 // AI 内置文档（~/.nox/docs）的源在仓库根的 docs-site/docs：同一份 Markdown 既构建 VitePress
 // 文档站，也在这里复制进 assets/docs 打进 APK，保证「站上看到的」与「AI 读到的」永远一致。
 // 用纯 Gradle Copy 实现，APK 构建不依赖 Node —— CI 与 F-Droid 只装 JDK+Gradle 即可。
@@ -83,6 +117,45 @@ val syncAiDocs = tasks.register<Sync>("syncAiDocs") {
         exclude("index.md")
     }
     into(layout.buildDirectory.dir("generated/aiDocs/docs"))
+}
+
+// 内置更新日志：把仓库根的 CHANGELOG.md 解析成 assets/changelog.json 打进 APK。
+//
+// 为什么不再从 git log 生成：git log 只能给标题，而且是给开发者看的。
+// 用户需要的是「这版改了什么、对我有什么影响」，这必须人工撰写；
+// CI 配置、构建脚本这类用户感受不到的改动也不该出现在更新日记里。
+//
+// CHANGELOG.md 是唯一事实源，App 内关于页与 GitHub Release 页都从它读取，
+// 保证两处内容一致（此前两处各自从 git log 生成，顺序与内容都对不齐）。
+val changelogGeneratedDir = layout.buildDirectory.dir("generated/changelog")
+val genChangelog = tasks.register("generateChangelog") {
+    description = "把 CHANGELOG.md 解析成内置更新日志 assets/changelog.json"
+    val outDir = changelogGeneratedDir
+    val rootDir = rootProject.projectDir
+    val src = rootProject.file("CHANGELOG.md")
+    val parser = rootProject.file("scripts/parse-changelog.py")
+    inputs.file(src)
+    // 解析脚本本身也是输入：此前只声明 CHANGELOG.md 是输入，
+    // 改了脚本（输出结构从 sections 改为 items）任务被判为 UP-TO-DATE 不重跑，
+    // 导致包里的 changelog.json 一直是旧结构，App 只剩摘要、条目全丢。
+    inputs.file(parser)
+    outputs.dir(outDir)
+
+    doLast {
+        require(src.exists()) { "CHANGELOG.md 不存在，关于页的更新日记会为空" }
+        val dir = outDir.get().asFile
+        dir.mkdirs()
+        // 复用与 CI 相同的解析脚本，避免两处格式理解不一致
+        val proc = ProcessBuilder("python3", "scripts/parse-changelog.py")
+            .directory(rootDir)
+            .redirectErrorStream(true)
+            .start()
+        val out = proc.inputStream.bufferedReader().readText()
+        if (proc.waitFor() != 0) {
+            throw GradleException("parse-changelog.py 失败：$out")
+        }
+        File(dir, "changelog.json").writeText(out)
+    }
 }
 
 android {
@@ -102,7 +175,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.nox"
+        applicationId = "com.aimax"
         minSdk = 26
         // 仍锁 targetSdk 28，但阻塞项已不是 PRoot：proot 全套改由 jniLibs 装到 nativeLibraryDir
         // （见 sourceSets 与 packaging.jniLibs 注释），W^X 不再挡容器启动。升级前待解决：
@@ -112,8 +185,17 @@ android {
         //      保活需换 specialUse。
         // 代价：不能上 Google Play。
         targetSdk = 28
-        versionCode = 45
-        versionName = "1.0.44"
+        // 版本号唯一事实源是 git：versionName 来自 tag（无 tag 时为基线+dev 后缀），
+        // versionCode 来自提交数。写死版本号会让每次发版 versionCode 不变，
+        // 应用内更新自检（ApkVerifier 要求更高 versionCode）永远失败。
+        // 本地调试开关：-PversionCodeOverride=14 -PversionNameOverride=1.0.0-dev
+        // 固定版本号后反复重建可直接覆盖安装，不必先卸载，也不会让应用内更新误判。
+        //
+        // 合并注记：fork 此前硬编码 45 / "1.0.44"，上游改为 git 派生。合并后提交数
+        // 远大于 45（versionCode 取较高者），且最近的 v* tag 仍是 fork 的 v1.0.44，
+        // versionName 不回退，故保留 git 派生方案、不再硬编码。
+        versionCode = localVersionCodeOverride() ?: gitCommitCount()
+        versionName = localVersionNameOverride() ?: gitVersionName()
 
         // 插件上传暂存区令牌：由 local.properties 的 PLUGIN_INBOX_TOKEN 提供。
         // 不写进源码，避免明文凭据随仓库分发；本机没有配置时留空，上传会提示未配置。
@@ -174,19 +256,35 @@ android {
         getByName("x86solo") { jniLibs.srcDir("src/_x86JniLibs") }
         // 文档不放在 app/src/main/assets 下，改由 syncAiDocs 从 docs-site/docs 生成后并入
         getByName("main") { assets.srcDir(aiDocsGeneratedDir) }
+        getByName("main") { assets.srcDir(changelogGeneratedDir) }
     }
 
     buildTypes {
-        // debug 加包名后缀 .debug → applicationId 变 com.nox.debug，与 release（com.nox）
-        // 可同机共存、互不覆盖。IDE 跑 debug 不再因签名不同卸载已装的正式版。
-        // 注意：因 applicationId 不同，debug 变体私有目录为 /data/data/com.nox.debug/，
-        // release 已解压的容器 rootfs 与工作区项目在 debug 下不可见（需重新解压/clone），属预期隔离行为。
+        // debug 不加包名后缀：与 release 同为 com.aimax，可直接覆盖安装，数据与容器 rootfs 全部保留。
+        //
+        // 上游原本给 debug 加 .debug 后缀，目的是让 IDE 的调试包不覆盖已装的正式版。
+        // 但本项目由 root 用户自建自用，覆盖安装本就是想要的行为，加后缀反而带来三个实际问题：
+        //   1. 同机出现两个应用（com.aimax 与 com.aimax.debug），桌面看着像装了两份；
+        //   2. debug 变体私有目录不同，之前解压的容器 rootfs、工作区项目全部"消失"；
+        //   3. debug 包 debuggable=true，Android 15+ 会弹 16 KB 页对齐兼容性警告。
+        // 因此统一为同一包名。签名若与已装包不同，安装时会提示签名冲突，需先卸载一次。
         debug {
-            applicationIdSuffix = ".debug"
+            // 保持与 release 相同的 applicationId，不做后缀。
+            // 显式声明而非留空，是为了让后续维护者一眼看出这是刻意为之。
+            applicationIdSuffix = null
+            // 签名也必须与 release 一致：包名相同而签名不同时，Android 会拒绝覆盖安装
+            // （INSTALL_FAILED_UPDATE_INCOMPATIBLE）。有 keystore 就用正式签名，
+            // 没有（如 CI 未配 Secrets 的 PR 构建）才退回默认 debug 签名。
+            if (keystorePropertiesFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // 本地调试可加 -PskipMinify 跳过 R8 与资源压缩：实测能省 3~5 分钟。
+            // CI 与正式发版不要带这个参数，产物必须经过混淆与压缩。
+            val skipMinify = (project.findProperty("skipMinify") as String?)?.toBoolean() == true
+            isMinifyEnabled = !skipMinify
+            isShrinkResources = !skipMinify
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
             }
@@ -198,12 +296,12 @@ android {
                 include = false
             }
         }
-        // beta 测试版：继承 release 的全部配置（签名/R8/资源压缩/proguard），仅包名后缀 .beta
-        // → applicationId 变 com.nox.beta，可与正式版同机共存、互不覆盖。
+        // beta 测试版：继承 release 的全部配置（签名/R8/资源压缩/proguard），
+        // 同样不加包名后缀——理由见上面 debug 的注释，覆盖安装即可。
         // 由 .github/workflows/beta.yml 在 push main 时构建并上传 Artifacts，供测机验证。
         create("beta") {
             initWith(getByName("release"))
-            applicationIdSuffix = ".beta"
+            applicationIdSuffix = null
             // :terminal-emulator / :terminal-view 无 beta 变体，依赖解析回退到它们的 release 变体。
             matchingFallbacks += "release"
         }
@@ -247,7 +345,8 @@ android {
                 "**/libproot-loader32.so",
                 "**/libtalloc.so",
                 "**/libandroid-shmem.so",
-                // tawcroot 同为外部预编译产物（静态 ET_EXEC），不能被 strip 改字节
+                // tawcroot 同为外部预编译产物（静态 ET_EXEC，-nostdlib 构建），
+                // 被 strip 会破坏入口点与段布局，启动直接 segfault。
                 "**/libtawcroot.so"
             )
         }
@@ -272,7 +371,7 @@ android {
 
     // targetSdk 故意锁定 28（原因见 defaultConfig 处注释），代价是不进 Google Play——故关闭该平台的过期 targetSdk 检查。
     // 同时关闭 release 构建的 lint 检查：本仓库只出 GitHub Release 不上 Play，
-    // lintVital 在 R8/打包阶段额外吃 CPU 与内存（2 核 7GB runner 易 OOM），且其发现不阻塞发布。
+    // lintVital 在 R8/打包阶段额外吃 CPU 与内存（4 核 16GB runner 上仍明显拖慢），且其发现不阻塞发布。
     lint {
         disable += "ExpiredTargetSdkVersion"
         checkReleaseBuilds = false
@@ -304,6 +403,13 @@ gradle.projectsEvaluated {
 }
 
 dependencies {
+    // Xposed 模块 API（L3 无障碍保活）。
+    //
+    // compileOnly：运行时由 LSPosed 框架注入，不能打进 APK——
+    // 打进去会与宿主进程里的真实实现冲突，而且体积白涨。
+    // 版本 102 对应 LSPosed API 102（本机实测 `lspctl status` 报 API: 102）。
+    compileOnly("io.github.libxposed:api:102.0.0")
+
     // Compose BOM
     val composeBom = platform("androidx.compose:compose-bom:2026.01.00")
     implementation(composeBom)
@@ -448,3 +554,30 @@ tasks.register<Exec>("checkMigrations") {
 
 // assets 合并前必须先生成文档，否则首次构建（或 clean 后）APK 里会没有 docs/。
 tasks.named("preBuild") { dependsOn(syncAiDocs) }
+
+// 同理：changelog.json 由 generateChangelog 产出到 build/generated/changelog，
+// 再经 sourceSets 的 assets.srcDir 进包。只注册不接线的话任务永远不执行，
+// clean 构建后 APK 里就没有 changelog.json，关于页在断网时只能空白
+// （UpdateCheckService 读不到资产会吞异常返回空列表）。
+tasks.named("preBuild") { dependsOn(genChangelog) }
+
+// CI 上排除依赖联网下载 android-all jar 的 MigrationTest。
+//
+// 该测试要 Robolectric 联网从 Maven 拉 android-all，CI 偶发 IOException
+// （MavenArtifactFetcher: AssertionError -> ExecutionException -> IOException），
+// 表现为 classMethod FAILED，与代码本身无关。本地网络正常时可完整跑。
+// 用法：./gradlew :app:testUniversalDebugUnitTest -PexcludeMigrationTest
+//
+// 判据是「属性存在且不为 false」，不能用 toBoolean()：
+// `-PexcludeMigrationTest` 不带 =true 时 Gradle 给的值是空字符串，
+// toBoolean() 得到 false，过滤静默失效（实测 CI 仍跑 MigrationTest）。
+val excludeMigrationTestProp = project.findProperty("excludeMigrationTest") as String?
+val excludeMigrationTest = excludeMigrationTestProp != null &&
+    excludeMigrationTestProp.lowercase() != "false"
+if (excludeMigrationTest) {
+    tasks.withType<Test>().configureEach {
+        filter {
+            excludeTestsMatching("*MigrationTest")
+        }
+    }
+}

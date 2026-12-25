@@ -1,5 +1,9 @@
 package com.nox.feature.settings.presentation.component
 
+// ui-tokens-exempt: 存量文件，字号尚未迁移到 PanelTokens（1 处）。
+// 迁移时按界面的信息密度选择令牌档位，不要机械替换成最小值；
+// 迁移完成前本文件不参与 UI 门禁检查。
+
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -738,7 +742,8 @@ private fun ProfileEditSheet(
                             }
                         }
 
-                        // 实验性：tawcroot 运行时（seccomp systrap，PRoot 替代品）
+                        // 实验性：tawcroot 运行时（seccomp systrap，PRoot 替代品）。
+                        // 2026-11-29 上游同步：宣传点是与 PRoot 相比显著提升构建速度。
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

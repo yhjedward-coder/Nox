@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +39,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -73,6 +75,7 @@ import com.nox.feature.settings.presentation.component.SettingsRow
 import com.nox.feature.settings.presentation.component.openUrl
 import compose.icons.FeatherIcons
 import compose.icons.feathericons.Book
+import compose.icons.feathericons.Share2
 import compose.icons.feathericons.ChevronRight
 import compose.icons.feathericons.CloudOff
 import compose.icons.feathericons.Download
@@ -82,6 +85,7 @@ import compose.icons.feathericons.Package
 import compose.icons.feathericons.Server
 import compose.icons.feathericons.ShoppingBag
 import compose.icons.feathericons.Tag
+import compose.icons.feathericons.EyeOff
 
 /** 非官方徽标固定用黄色，与主题主色区分开。 */
 private val UnofficialBadgeBackground = Color(0xFFFFE082)
@@ -92,6 +96,10 @@ private val UnofficialBadgeText = Color(0xFF5C4300)
 internal fun PluginStoreSection(
     onShowPreview: (PluginStorePreview) -> Unit,
     onOpenDetail: (PluginStoreItem) -> Unit,
+    /** 被屏蔽的插件 id：这些条目不在商店列表里展示。 */
+    blockedIds: Set<String> = emptySet(),
+    /** 屏蔽 / 取消屏蔽。为 null 时菜单里不显示该项。 */
+    onSetBlocked: ((String, Boolean) -> Unit)? = null,
     viewModel: PluginStoreViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -99,6 +107,8 @@ internal fun PluginStoreSection(
     val context = LocalContext.current
     val languageTag = currentLanguageTag()
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    // 长按商店里的插件条目：弹导出/分享菜单（不必先进详情页）
+    var menuItem by remember { mutableStateOf<PluginStoreItem?>(null) }
 
     LaunchedEffect(state.preview) {
         state.preview?.let { preview ->
@@ -117,12 +127,17 @@ internal fun PluginStoreSection(
         }
     }
 
-    val filteredItems = remember(state.items, searchQuery, languageTag) {
+    // 屏蔽在搜索之前做：搜索也不应该把屏蔽掉的插件翻出来。
+    val visibleItems = remember(state.items, blockedIds) {
+        if (blockedIds.isEmpty()) state.items
+        else state.items.filterNot { it.plugin.id in blockedIds }
+    }
+    val filteredItems = remember(visibleItems, searchQuery, languageTag) {
         val query = searchQuery.trim().lowercase()
         if (query.isEmpty()) {
-            state.items
+            visibleItems
         } else {
-            state.items.filter { item ->
+            visibleItems.filter { item ->
                 item.plugin.name.resolve(languageTag).lowercase().contains(query) ||
                     item.plugin.id.lowercase().contains(query) ||
                     item.plugin.author.lowercase().contains(query) ||
@@ -220,13 +235,103 @@ internal fun PluginStoreSection(
                                 StorePluginRow(
                                     item = item,
                                     languageTag = languageTag,
-                                    onClick = { onOpenDetail(item) }
+                                    onClick = { onOpenDetail(item) },
+                                    onLongClick = { menuItem = item }
                                 )
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    // 长按商店条目：直接下载并分享，不必先进详情页再找按钮。
+    menuItem?.let { item ->
+        com.nox.core.ui.AdaptiveModalBottomSheet(
+            onDismissRequest = { menuItem = null },
+            sheetState = androidx.compose.material3.rememberModalBottomSheetState(),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = Spacing.xl)
+            ) {
+                Text(
+                    text = item.plugin.name.resolve(languageTag),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(horizontal = Spacing.lg)
+                        .padding(bottom = Spacing.md)
+                )
+                StoreSheetActionRow(
+                    icon = FeatherIcons.Download,
+                    label = stringResource(R.string.plugin_menu_export),
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        menuItem = null
+                        viewModel.exportPackage(item, share = false)
+                    }
+                )
+                StoreSheetActionRow(
+                    icon = FeatherIcons.Share2,
+                    label = stringResource(R.string.plugin_menu_share),
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    onClick = {
+                        menuItem = null
+                        viewModel.exportPackage(item, share = true)
+                    }
+                )
+                if (onSetBlocked != null) {
+                    StoreSheetActionRow(
+                        icon = FeatherIcons.EyeOff,
+                        label = stringResource(R.string.plugin_menu_block),
+                        tint = MaterialTheme.colorScheme.error,
+                        onClick = {
+                            menuItem = null
+                            onSetBlocked(item.plugin.id, true)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** 商店页操作菜单的单行：图标 + 文字。 */
+@Composable
+private fun StoreSheetActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit
+) {
+    androidx.compose.material3.Surface(
+        onClick = onClick,
+        color = androidx.compose.ui.graphics.Color.Transparent
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(Spacing.md))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
         }
     }
 }
@@ -325,11 +430,19 @@ private const val STORE_ICON_MAX_PIXELS = 160L * 160L
 
 /** 商店列表与已安装列表同版式：图标 + 名称 + 描述；商店不需要开关，点击进入独立详情页。 */
 @Composable
-private fun StorePluginRow(item: PluginStoreItem, languageTag: String, onClick: () -> Unit) {
+private fun StorePluginRow(
+    item: PluginStoreItem,
+    languageTag: String,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(horizontal = Spacing.lg, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -427,6 +540,17 @@ internal fun PluginStoreDetailSection(
         viewModel.consumePreview()
     }
 
+    // 商店页导出：包已由 ViewModel 落到公共下载目录，这里只提示路径。
+    LaunchedEffect(state.exportedPath) {
+        val path = state.exportedPath ?: return@LaunchedEffect
+        Toast.makeText(
+            context,
+            context.getString(R.string.plugins_exported_for_wechat, path),
+            Toast.LENGTH_LONG
+        ).show()
+        viewModel.consumeExportedPath()
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -519,24 +643,25 @@ internal fun PluginStoreDetailSection(
                 }
                 Spacer(modifier = Modifier.width(Spacing.sm))
             }
-            Text(
-                when {
-                    installing -> {
-                        val pct = state.installProgress?.let { "${(it * 100).toInt()}%" }
-                        when (state.installStage) {
-                            com.nox.feature.plugin.presentation.PluginInstallStage.PROBING ->
-                                stringResource(R.string.plugins_probing)
-                            com.nox.feature.plugin.presentation.PluginInstallStage.DOWNLOADING ->
-                                if (pct != null) {
-                                    stringResource(R.string.plugins_downloading) + " " + pct
-                                } else {
-                                    stringResource(R.string.plugins_downloading)
-                                }
-                            com.nox.feature.plugin.presentation.PluginInstallStage.VERIFYING ->
-                                stringResource(R.string.plugins_installing)
-                            else -> stringResource(R.string.plugins_installing)
+            val label: String = if (installing) {
+                when (state.installStage) {
+                    com.nox.feature.plugin.presentation.PluginInstallStage.PROBING ->
+                        stringResource(R.string.plugins_probing)
+                    com.nox.feature.plugin.presentation.PluginInstallStage.DOWNLOADING -> {
+                        // 有百分比就显示「下载中 42%」，总大小未知时退回纯文字
+                        val progress = state.installProgress
+                        if (progress != null) {
+                            stringResource(R.string.plugins_downloading_percent, (progress * 100).toInt())
+                        } else {
+                            stringResource(R.string.plugins_downloading)
                         }
                     }
+                    com.nox.feature.plugin.presentation.PluginInstallStage.VERIFYING ->
+                        stringResource(R.string.plugins_verifying)
+                    else -> stringResource(R.string.plugins_installing)
+                }
+            } else {
+                when {
                     !latest.compatible -> latest.plugin.minAppVersion?.let { minimum ->
                         stringResource(R.string.plugins_store_requires_min_version, minimum)
                     } ?: stringResource(R.string.plugins_store_incompatible)
@@ -545,7 +670,8 @@ internal fun PluginStoreDetailSection(
                     latest.updateAvailable -> stringResource(R.string.plugins_store_update)
                     else -> stringResource(R.string.plugins_store_install)
                 }
-            )
+            }
+            Text(label)
         }
         // 版本要求只作提示：插件实际能否运行由安装时的清单校验决定，
         // 作者写了个偏保守的 min_app_version 不该直接把安装按钮禁掉。
@@ -556,6 +682,24 @@ internal fun PluginStoreDetailSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = Spacing.sm, start = Spacing.xs, end = Spacing.xs)
             )
+        }
+        // 从商店直接拿安装包分享出去（不必先安装），装好再导出则由长按菜单提供。
+        OutlinedButton(
+            onClick = { viewModel.exportPackage(latest, share = true) },
+            enabled = latest.compatible && state.exportingPluginId == null,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = Spacing.sm)
+        ) {
+            if (state.exportingPluginId == latest.plugin.id) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(Spacing.sm))
+            }
+            Text(stringResource(R.string.plugins_store_export_share))
         }
         val installError = state.error?.takeIf {
             it.pluginId == latest.plugin.id &&

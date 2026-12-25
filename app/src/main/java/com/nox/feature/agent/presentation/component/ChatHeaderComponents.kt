@@ -1,9 +1,14 @@
 package com.nox.feature.agent.presentation.component
 
+// ui-tokens-exempt: 存量文件，字号尚未迁移到 PanelTokens（5 处）。
+// 迁移时按界面的信息密度选择令牌档位，不要机械替换成最小值；
+// 迁移完成前本文件不参与 UI 门禁检查。
+
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.text.font.FontWeight
@@ -30,6 +35,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import compose.icons.feathericons.MoreVertical
+import compose.icons.feathericons.Lock
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -81,6 +87,10 @@ internal fun ChatHeader(
     onNavigateToTerminal: () -> Unit,
     onNavigateToGit: () -> Unit,
     onNavigateToBrowser: () -> Unit = {},
+    /** 顶栏菜单里的「防误触」；为 null 时不展示该项。 */
+    onEnableTouchLock: (() -> Unit)? = null,
+    /** 长按「防误触」菜单项时弹出解锁时长选择。 */
+    onConfigureTouchLock: () -> Unit = {},
     /** 聊天顶栏菜单里的插件入口（chat.header.menu 槽位）。 */
     pluginEntries: List<com.nox.feature.plugin.domain.PluginUiEntry> = emptyList(),
     pluginLanguageTag: String = "",
@@ -208,6 +218,8 @@ internal fun ChatHeader(
                     gitActive = gitActive,
                     onNavigateToTerminal = onNavigateToTerminal,
                     onNavigateToGit = onNavigateToGit,
+                    onEnableTouchLock = onEnableTouchLock,
+                    onConfigureTouchLock = onConfigureTouchLock,
                     pluginEntries = pluginEntries,
                     pluginLanguageTag = pluginLanguageTag,
                     onPluginEntry = onPluginEntry,
@@ -263,6 +275,8 @@ private fun OverlayMenuButton(
     gitActive: Boolean,
     onNavigateToTerminal: () -> Unit,
     onNavigateToGit: () -> Unit,
+    onEnableTouchLock: (() -> Unit)? = null,
+    onConfigureTouchLock: () -> Unit = {},
     pluginEntries: List<com.nox.feature.plugin.domain.PluginUiEntry> = emptyList(),
     pluginLanguageTag: String = "",
     onPluginEntry: (com.nox.feature.plugin.domain.PluginUiEntry) -> Unit = {},
@@ -295,7 +309,9 @@ private fun OverlayMenuButton(
                     shadowElevation = 0.dp,
                     tonalElevation = 0.dp
                 ) {
-                    Column(modifier = Modifier.width(170.dp).padding(vertical = 4.dp)) {
+                    // 宽度 170dp -> 196dp：三项（Git / 终端 / 防误触）文字长短不一，
+                    // 170dp 下「防误触」几乎贴边，视觉上难判断行边界，容易点错。
+                    Column(modifier = Modifier.width(196.dp).padding(vertical = 4.dp)) {
                         HeaderMenuRow(
                             icon = FeatherIcons.GitBranch,
                             label = stringResource(R.string.chat_open_git),
@@ -325,7 +341,13 @@ private fun OverlayMenuButton(
                             onClick = {
                                 expanded = false
                                 onEnterTouchLock()
-                            }
+                            },
+                            // 长按弹解锁时长选择（0.1~5 秒）。
+                            // 这是本项目相对上游的增强：上游解锁时长固定 3 秒。
+                            // 不放到设置页是因为它是防误触自身的参数，跟菜单项同处更直觉。
+                            onLongClick = if (onConfigureTouchLock != null) {
+                                { expanded = false; onConfigureTouchLock() }
+                            } else null
                         )
                         pluginEntries.forEach { entry ->
                             HorizontalDivider(
@@ -350,23 +372,27 @@ private fun OverlayMenuButton(
     }
 }
 
-/** 菜单项：图标 + 文本，开启中时右侧蓝点。 */
+/** 菜单项：图标 + 文本，开启中时右侧蓝点。传入 [onLongClick] 时支持长按（用于隐藏配置入口）。 */
 @Composable
 private fun HeaderMenuRow(
     icon: ImageVector,
     label: String,
     active: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onClick
+                onClick = onClick,
+                onLongClick = onLongClick
             )
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            // 垂直 12dp -> 14dp：行高 44dp -> 48dp，达到 Material 最小点击目标。
+            // 三项相邻时 44dp 偏紧，实测容易点到邻项。
+            .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(

@@ -1,27 +1,17 @@
 name: CI
 
-# push 到 main 或 PR 时触发：构建 universal debug（单 flavor 冒烟）+ 跑单元测试。
-# 目的是合入前的兜底门禁，避免编译错误/回归推迟到打 tag 发版当天才暴露。
-# 打 v* tag 的发版构建走 android-release.yml，不在这里。
+# 只在手动触发时跑：验证冒烟编译 + 单元测试。
+#
+# 为什么去掉 push 与 pull_request 两个自动触发：
+#   push 到 main —— 已由 beta.yml 承担（出包 + 单测）。两个 workflow 都挂 push 时
+#                  同一 commit 会出两条同名 run（GitHub 用 commit 标题作显示名），
+#                  Gradle 编译跑两遍，白等 6 分钟。
+#   pull_request —— 本仓库直接推 main，从不建 PR，这个触发器永远不生效，
+#                  属于无效配置，留着只会在排查 workflow 时造成误判。
+# 保留 workflow_dispatch：需要单独验证编译与单测时手动跑。
 on:
-  push:
-    branches: [ main ]
-    # 纯文档/资源改动不影响构建产物，跳过 CI 省时间（public 仓库虽不扣额度，但省 11 分钟等待）。
-    # 注意：只要本次 push 含任一非忽略路径的改动，CI 仍会触发。
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'docs-site/**'
-      - 'LICENSE'
-      - '.gitignore'
-  pull_request:
-    branches: [ main ]
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - 'docs-site/**'
-      - 'LICENSE'
-      - '.gitignore'
+  # 允许在 Actions 页面手动触发，便于单独验证编译与单测。
+  workflow_dispatch:
 
 # 同分支新提交到来时取消正在跑的旧 run，省 CI 额度。
 concurrency:

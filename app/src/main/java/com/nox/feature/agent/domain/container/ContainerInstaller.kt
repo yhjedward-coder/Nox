@@ -190,7 +190,7 @@ class ContainerInstaller @Inject constructor(
                 context.assets.open("nox/git-credential-nox").use { input ->
                     dest.outputStream().use { output -> input.copyTo(output) }
                 }
-                // 对所有用户赋可执行位（proot 进程以 App uid 运行，参照 [copyAsset] 的 0o111 模式）。
+                // 对所有用户赋可执行位（proot 进程以 App uid 运行，与 [copyAsset] 的 0o111 模式一致）。
                 if (!dest.setExecutable(true, false)) {
                     FileLogger.w(TAG, "setExecutable 返回 false: ${dest.absolutePath}")
                 }
@@ -370,6 +370,9 @@ class ContainerInstaller @Inject constructor(
      *
      * 与 PRoot 一样放在 nativeLibraryDir：这是 App 目录里唯一允许 execve 的位置。
      * 它是静态 ET_EXEC，不需要 loader，也不需要 LD_LIBRARY_PATH。
+     *
+     * 只在 armsolo/universal 包里存在，x86solo 没有这个文件，
+     * 所以 [hasTawcroot] 必须用 isFile 判断而不是靠构建变体。
      */
     val tawcrootBin: File
         get() = File(nativeLibDir, "libtawcroot.so")

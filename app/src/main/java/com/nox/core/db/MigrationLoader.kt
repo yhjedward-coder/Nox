@@ -21,6 +21,22 @@ class FileMigration(
                         "executed_at INTEGER)"
             )
             for (sql in sqlStatements) {
+                // ADD COLUMN 幂等：fork 与上游迁移撞号合并后（69/70 号两边内容不同），
+                // 存量库可能已经有目标列（如 fork 版已有 contextStartAt、计时列），
+                // 重复 ALTER 会抛 duplicate column 让整段迁移失败、App 起不来。
+                // 执行前查 PRAGMA table_info，已存在的列直接跳过。
+                val addColumn = ADD_COLUMN_REGEX.find(sql)
+                if (addColumn != null) {
+                    val table = addColumn.groupValues[1].trim('`', '"', '[', ']')
+                    val column = addColumn.groupValues[2].trim('`', '"', '[', ']')
+                    if (columnExists(db, table, column)) {
+                        FileLogger.i(
+                            "MigrationLoader",
+                            "Skip existing column $table.$column in $scriptName"
+                        )
+                        continue
+                    }
+                }
                 db.execSQL(sql)
             }
             db.execSQL(
@@ -38,6 +54,23 @@ class FileMigration(
             db.endTransaction()
         }
         FileLogger.i("MigrationLoader", "Applied migration: $scriptName")
+    }
+
+    private fun columnExists(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
+        db.query("PRAGMA table_info(`$table`)").use { cursor ->
+            val nameIndex = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) {
+                if (cursor.getString(nameIndex).equals(column, ignoreCase = true)) return true
+            }
+        }
+        return false
+    }
+
+    private companion object {
+        val ADD_COLUMN_REGEX = Regex(
+            """ALTER\s+TABLE\s+([`\w"\[\]]+)\s+ADD\s+COLUMN\s+([`\w"\[\]]+)""",
+            RegexOption.IGNORE_CASE
+        )
     }
 }
 

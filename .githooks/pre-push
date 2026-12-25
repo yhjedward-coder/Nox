@@ -1,0 +1,88 @@
+#!/bin/sh
+# Validate exactly the refs Git is about to push; never infer a range from branch names.
+set -u
+red() { printf '\033[31m%s\033[0m\n' "$*"; }
+green() { printf '\033[32m%s\033[0m\n' "$*"; }
+remote="${1:-origin}"
+input=$(cat)
+
+# A push may not proceed while the tree being published differs from HEAD, otherwise CI
+# tests committed bytes while local gates can see unstaged bytes (or vice versa).
+if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+  red "working tree is dirty; commit or discard all changes before push so the tested tree is the pushed tree"
+  git status --short >&2
+  exit 1
+fi
+
+for required in scripts/push_ref_paths.py scripts/run_quality_gate.py scripts/check_pushed_apk.py; do
+  [ -f "$required" ] || { red "missing mandatory push gate: $required"; exit 1; }
+done
+
+# Deleting a release tag is destructive; require a separately reviewed operation.
+if printf '%s\n' "$input" | awk -v zero="$(printf '%040d' 0)" '$2 == zero && $3 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+/ {found=1} END {exit !found}'; then
+  red "release-tag deletion is blocked by pre-push; perform an explicitly reviewed release maintenance procedure"
+  exit 1
+fi
+
+paths=$(printf '%s\n' "$input" | python3 scripts/push_ref_paths.py --paths "$remote") || {
+  red "cannot determine actual pushed paths; refusing to skip checks"
+  exit 1
+}
+quality_tips=$(printf '%s\n' "$input" | python3 scripts/push_ref_paths.py --quality-tips "$remote") || {
+  red "cannot determine pushed commit tips; refusing to skip checks"
+  exit 1
+}
+test_tips=$(printf '%s\n' "$input" | python3 scripts/push_ref_paths.py --test-tips "$remote") || {
+  red "cannot determine changed-test tips; refusing to skip tests"
+  exit 1
+}
+artifact_tips=$(printf '%s\n' "$input" | python3 scripts/push_ref_paths.py --artifact-tips "$remote") || {
+  red "cannot determine artifact-required pushed commits; refusing to skip checks"
+  exit 1
+}
+
+sensitive=$(printf '%s\n' "$paths" | grep -Ei '(^|/)(local\.properties|keystore\.properties|\.env|id_rsa|id_ed25519|.*\.jks|.*\.keystore)$' || true)
+if [ -n "$sensitive" ]; then
+  red "sensitive files in pushed commits:"
+  printf '%s\n' "$sensitive" | sed 's/^/  /'
+  exit 1
+fi
+
+running=$(ps -ef 2>/dev/null | grep -c "[j]ava.*[G]radleWrapperMain" || true)
+if [ "${running:-0}" -gt 1 ]; then
+  red "multiple Gradle builds are running; wait and retry"
+  exit 1
+fi
+
+while IFS= read -r tip; do
+  [ -n "$tip" ] || continue
+  gate_python="${WORKFLOW_GATE_PYTHON:-$HOME/.aimax-build/.venv-gate/bin/python}"
+  [ -x "$gate_python" ] || gate_python=python3
+  if ! "$gate_python" scripts/run_quality_gate.py --ci --tree "$tip" >/tmp/prepush-quality.log 2>&1; then
+    red "quality gate failed for pushed tree $tip:"
+    cat /tmp/prepush-quality.log
+    exit 1
+  fi
+  green "quality gate passed for $tip"
+done <<EOF_QUALITY
+$quality_tips
+EOF_QUALITY
+
+if [ -n "$test_tips" ]; then
+  if ! bash scripts/test_pushed_tips.sh $test_tips; then
+    red "Android unit tests failed or could not execute for an exact pushed tip"
+    exit 1
+  fi
+fi
+
+while IFS= read -r tip; do
+  [ -n "$tip" ] || continue
+  if ! python3 scripts/check_pushed_apk.py --tree "$tip" --archive "${AIMAX_BUILD_OUTPUT:-$HOME/workspace/build-output}"; then
+    exit 1
+  fi
+done <<EOF_ARTIFACTS
+$artifact_tips
+EOF_ARTIFACTS
+
+# Hooks must remain read-only after the clean-tree check; document syncing is explicit.
+green "push checks passed"
