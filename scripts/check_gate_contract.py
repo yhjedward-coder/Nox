@@ -82,7 +82,7 @@ def main() -> int:
     if "replace_existing" in release:
         for token in (
             "replace_existing:",
-            'if [[ -n "$refs" && "$replace" != "true" ]]',
+            'if [[ -n "$refs" && "$replace" != "true" && "${{ github.event_name }}" != "push" ]]',
             'if [[ -z "$refs" && "$replace" == "true" ]]',
             "Remove existing release and tag for explicit replacement",
             'releases/tags/$RELEASE_TAG',
@@ -95,8 +95,16 @@ def main() -> int:
     if "date -u +%Y%m%d" in release:
         failures.append("android-release derives asset dates from runner UTC")
     import re
+    # push tag 与 dispatch 并存（2026-12-26 用户批准打 tag 自动发版）：
+    # 不再禁止双触发，但 push 触发必须带幂等校验——tag 已存在时只放行
+    # 指向当前 HEAD 的那一个，防止 tag 与构建提交不一致时误发。
     if re.search(r"(?m)^  push:\s*\n    tags:", release):
-        failures.append("android-release has duplicate tag-push and dispatch triggers")
+        for token in (
+            'if [[ -n "$refs" && "${{ github.event_name }}" == "push" ]]',
+            'if [[ "$target" != "$(git rev-parse HEAD)" ]]',
+        ):
+            if token not in release:
+                failures.append(f"android-release tag-push trigger misses idempotency check: {token}")
 
     runner = read_tree(candidate, "scripts/run_quality_gate.py")
     if "check_secrets.py" not in runner or "check_workflows.py" not in runner or "--ci" not in runner:
