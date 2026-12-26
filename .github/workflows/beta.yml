@@ -24,8 +24,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # fork 未配置签名 secrets 时跳过打包而不是整条标红：secrets 不能直接写在
+  # if 条件里，先用一个 job 把「四个签名 secrets 是否齐全」转成 output。
+  # 有密钥时下面的 build job 原流程不变；缺任一密钥时 build 被跳过，
+  # 本工作流以成功结束（不改用 debug 签名，debug 包不能覆盖安装正式版）。
+  signing:
+    name: Check signing secrets
+    runs-on: ubuntu-latest
+    outputs:
+      available: ${{ steps.check.outputs.available }}
+    steps:
+      - name: Check signing secrets present
+        id: check
+        env:
+          KEYSTORE_BASE64: ${{ secrets.AICODE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.AICODE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.AICODE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.AICODE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] \
+             && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "签名 secrets 齐全，继续打包。"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::签名 secrets 未配置（AICODE_KEYSTORE_BASE64 / AICODE_KEYSTORE_PASSWORD / AICODE_KEY_ALIAS / AICODE_KEY_PASSWORD 缺一或全缺），跳过 Beta 打包。"
+          fi
+
   build:
     name: Build Beta APK
+    needs: signing
+    if: needs.signing.outputs.available == 'true'
     runs-on: ubuntu-latest
 
     steps:

@@ -14,6 +14,22 @@ ROOT = Path(__file__).resolve().parent.parent
 SEMVER = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?")
 SEMANTIC_WORDS = ("steer", "interject", "inject", "enqueue", "queue", "interrupt")
 
+# 已审查确认的「刻意变体」登记：键为 (文件, 新增方法, 既有方法)，值写清两者分工。
+# 只有精确命中登记对的信号才放行；同文件新增其它语义方法、或与其它既有方法
+# 重叠，仍按未审查信号 fail。新增登记前必须核对调用链与实际生效时点。
+REVIEWED_METHOD_PAIRS = {
+    (
+        "app/src/main/java/com/nox/feature/agent/data/local/dao/AgentMessageDao.kt",
+        "markSessionPendingToolsInterrupted",
+        "markPendingToolsInterrupted",
+    ): (
+        "既有方法是冷启动全局收尾（SessionUseCase.initColdStartCleanup，"
+        "进程被杀后清全部残留工具行）；新增方法是按 sessionId 收尾"
+        "（SessionUseCase.cleanupPendingIfIdle，进会话时判断本轮不在跑才清），"
+        "作用域与触发时点不同，不是重复实现"
+    ),
+}
+
 
 def run(*args):
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
@@ -73,6 +89,7 @@ def main() -> int:
         print(f"[FAIL] 无法读取 {base}..{args.tree}：{exc}")
         return 1
     findings = []
+    waived = []
     for path, lines in files.items():
         if not path.endswith(".kt"):
             continue
@@ -93,8 +110,18 @@ def main() -> int:
                 new_methods.append(match.group(1))
         old_methods = re.findall(r"fun\s+(\w+)", old)
         overlap = [method for method in old_methods if any(word in method.lower() for word in SEMANTIC_WORDS)]
-        if new_methods and overlap:
-            findings.append((path, f"新增方法 {new_methods} 与既有方法 {overlap[:5]} 可能重叠"))
+        for new_method in new_methods:
+            unreviewed = []
+            for old_method in overlap:
+                reason = REVIEWED_METHOD_PAIRS.get((path, new_method, old_method))
+                if reason:
+                    waived.append((path, new_method, old_method, reason))
+                else:
+                    unreviewed.append(old_method)
+            if unreviewed:
+                findings.append((path, f"新增方法 {[new_method]} 与既有方法 {unreviewed[:5]} 可能重叠"))
+    for path, new_method, old_method, reason in waived:
+        print(f"[WAIVED] {path}: {new_method} / {old_method} 已审查登记放行：{reason}")
     if findings:
         print(f"[FAIL] {base}..{args.tree} 有重复机制信号，必须检查调用链和实际生效时点：")
         for path, finding in findings:

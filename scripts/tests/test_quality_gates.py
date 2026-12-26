@@ -200,5 +200,30 @@ class PushRangeTests(unittest.TestCase):
             self.assertNotIn("README.md", result.stdout.splitlines())
 
 
+class DuplicateMechanismWaiverTests(unittest.TestCase):
+    def test_reviewed_pair_is_registered_with_reason(self):
+        checker = load("check_duplicate_mechanism")
+        key = (
+            "app/src/main/java/com/nox/feature/agent/data/local/dao/AgentMessageDao.kt",
+            "markSessionPendingToolsInterrupted",
+            "markPendingToolsInterrupted",
+        )
+        self.assertIn(key, checker.REVIEWED_METHOD_PAIRS)
+        self.assertTrue(checker.REVIEWED_METHOD_PAIRS[key].strip())
+
+    def test_waiver_is_exact_pair_only(self):
+        checker = load("check_duplicate_mechanism")
+        # 未登记的方法对（换文件、换新增方法或换既有方法）不得命中豁免。
+        for key in (
+            ("app/src/main/java/com/nox/Other.kt",
+             "markSessionPendingToolsInterrupted", "markPendingToolsInterrupted"),
+            ("app/src/main/java/com/nox/feature/agent/data/local/dao/AgentMessageDao.kt",
+             "markAllPendingToolsInterrupted", "markPendingToolsInterrupted"),
+            ("app/src/main/java/com/nox/feature/agent/data/local/dao/AgentMessageDao.kt",
+             "markSessionPendingToolsInterrupted", "interruptEverything"),
+        ):
+            self.assertNotIn(key, checker.REVIEWED_METHOD_PAIRS)
+
+
 if __name__ == "__main__":
     unittest.main()
