@@ -6,14 +6,12 @@ name: Android Release
 #   - universal  : 两个架构都含（不确定时用，体积最大）
 #
 # 触发方式：
-#   1. workflow_dispatch + 手动填 release_tag —— 主路径
-#   2. push tag v* —— 保留兼容，但 fork 仓库上 GitHub 不为 tag push 触发 workflow
+#   1. push tag v* —— 打 tag 自动发版（2026-12-26 加入，fork 上是否触发待实测）
+#   2. workflow_dispatch + 手动填 release_tag —— 备用路径，由 CI 创建 tag 与 Release
 #
-# 为什么主路径是手动触发：
-#   本仓库是 Nox 的 fork。GitHub 对 fork 仓库的 push（含 tag）事件不启动 workflow，
-#   这是平台行为，无法用仓库设置绕过（除非脱离 fork 网络，那会破坏与上游的关系）。
-#   因此改为「手动触发 + 输入 tag 名」，由 CI 自己创建 tag 与 Release。
-#   做法与 DSHA 项目一致（参考 steveneng2020/DSH-Android 的 release-official.yml）。
+# 原注释称 fork 仓库 push tag 不触发 workflow，故此前只有手动触发；
+# 现两种触发并存，tag 名解析已兼容两者（dispatch 用 inputs.release_tag，
+# push tag 用 github.ref），verify 对 push 触发时已存在的 tag 做幂等放行。
 #
 # 为什么拆成三个 job（matrix 并行）：
 #   三个 flavor 的 Java/Kotlin 字节码完全相同，差异只在 assets 与 jniLibs。
@@ -28,7 +26,8 @@ name: Android Release
 #   build : 只负责编一个 flavor + 重命名 + 上传 artifact
 #   release: 汇总三个 artifact，建 tag 与 Release
 on:
-  # 单一发版入口，避免 tag push 与 dispatch 双触发同一版本。
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       release_tag:
@@ -56,7 +55,7 @@ on:
         default: all
 
 concurrency:
-  group: release-${{ github.ref }}-${{ inputs.release_tag }}
+  group: release-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -125,9 +124,21 @@ jobs:
             exit 1
           fi
           replace="${{ inputs.replace_existing }}"
-          if [[ -n "$refs" && "$replace" != "true" ]]; then
+          # push tag 触发时 tag 必然已存在（就是触发它的那个），幂等放行；
+          # 但必须指向当前 HEAD，否则说明 tag 与构建提交不一致，拒绝发版。
+          if [[ -n "$refs" && "$replace" != "true" && "${{ github.event_name }}" != "push" ]]; then
             echo "::error::tag $tag 已存在；如需替换，必须明确启用 replace_existing"
             exit 1
+          fi
+          if [[ -n "$refs" && "${{ github.event_name }}" == "push" ]]; then
+            peeled=$(printf '%s\n' "$refs" | awk '$2 ~ /\^\{\}$/ {print $1}')
+            direct=$(printf '%s\n' "$refs" | awk '$2 !~ /\^\{\}$/ {print $1}')
+            target="${peeled:-$direct}"
+            if [[ "$target" != "$(git rev-parse HEAD)" ]]; then
+              echo "::error::tag $tag 指向 $target，与构建提交 $(git rev-parse HEAD) 不一致"
+              exit 1
+            fi
+            echo "✓ push tag 触发，tag $tag 已存在且指向当前提交"
           fi
           if [[ -z "$refs" && "$replace" == "true" ]]; then
             echo "::error::replace_existing=true 但 tag $tag 不存在；拒绝以替换模式创建新版本"
@@ -560,8 +571,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
-          # CI 自己创建 tag（指向本次构建的 commit）：fork 仓库的 tag push 不会触发
-          # workflow，所以 tag 由这里创建，本地不需要预先打 tag。
+          # dispatch 触发时 CI 在这里创建 tag（指向本次构建的 commit）；
+          # push tag 触发时 tag 已存在且指向同一提交，action 幂等复用。
           target_commitish: ${{ github.sha }}
           # 即使意外重跑也绝不覆盖已有同名资产。
           overwrite_files: false
